@@ -102,13 +102,43 @@
     return d ? d.name : id;
   }
 
+  // Sorting: click a heading to sort by it (biggest first; names A to Z), click again to reverse, a third time to go back to
+  // the original order. It orders the rows within each level (chains among themselves, the states inside each chain, and so
+  // on) and uses the figure on screen, so in Change mode it sorts by the change. The Total row stays on top.
+  let sortKey = null, sortDir = 1;                     // sortKey: a column key, 'name', or null; sortDir: 1 down, -1 up
+  const sortValue = (node, key) => {
+    if (key === 'name') return node.label;
+    if (key === 'qty') {
+      const days = (meta && meta.days) || 30, lpd = (m) => (m.litres + m.kg) / days;
+      return mode === 'delta' ? lpd(node.sim) - lpd(node.base) : lpd(mode === 'base' ? node.base : node.sim);
+    }
+    return mode === 'delta' ? node.sim[key] - node.base[key] : (mode === 'base' ? node.base : node.sim)[key];
+  };
+  function sorted(nodes) {
+    if (!sortKey) return nodes;
+    const dir = sortKey === 'name' ? -sortDir : sortDir;          // names run A to Z on the first click
+    return nodes.map((n) => (n.children && n.children.length ? Object.assign({}, n, { children: sorted(n.children) }) : n))
+      .sort((a, b) => {
+        const x = sortValue(a, sortKey), y = sortValue(b, sortKey);
+        return (sortKey === 'name' ? String(x).localeCompare(String(y), 'en', { numeric: true }) * -dir : (y - x) * dir)
+          || String(a.label).localeCompare(String(b.label));
+      });
+  }
+  function headCell(label, key, cls) {
+    const on = sortKey === key;
+    const aria = on ? (sortDir === 1 ? (key === 'name' ? 'ascending' : 'descending') : (key === 'name' ? 'descending' : 'ascending')) : 'none';
+    const mark = on ? ((sortDir === 1) === (key !== 'name') ? '▼' : '▲') : '';
+    return `<th scope="col" class="${cls || ''}" aria-sort="${aria}"><button type="button" class="sortbtn" data-sort="${key}"
+      title="Sort by ${HE.esc(label)}">${label}<span class="sortmark" aria-hidden="true">${mark}</span></button></th>`;
+  }
+
   function render() {
-    const head = `<thead><tr><th scope="col" class="first">${data.dims.map(dimName).join(', then ')}</th>
-      ${COLS.map((c) => `<th scope="col">${c[0]}</th>`).join('')}</tr></thead>`;
+    const head = `<thead><tr>${headCell(data.dims.map(dimName).join(', then '), 'name', 'first')}
+      ${COLS.map((c) => headCell(c[0], c[1])).join('')}</tr></thead>`;
     const totalRow = `<tr class="total"><th scope="row"><span class="name">Total</span></th>
       ${COLS.map((c) => cell(data.total, c)).join('')}</tr>`;
     $('pnlTable').innerHTML = head + '<tbody>' + totalRow +
-      data.tree.map((n) => rowHtml(n, 0)).join('') + '</tbody>';
+      sorted(data.tree).map((n) => rowHtml(n, 0)).join('') + '</tbody>';
     $('tableFoot').textContent = mode === 'delta'
       ? `Scenario minus baseline. ${HE.lakhUnit(meta)}, volume in thousand packs, volume per day (LPD), percentages in points.`
       : `${HE.lakhUnit(meta)} (1 lakh = 1,00,000). Volume in thousand packs. LPD is litres per day with kg counted as litres (one kg = one litre): litres plus kg ${HE.isMtd(meta) ? 'billed so far' : HE.isForecast(meta) ? 'forecast for the month' : 'for the month'}, divided by ${daysText()} days.`;
@@ -204,6 +234,17 @@
   }
 
   $('pnlTable').addEventListener('click', (e) => {
+    const sb = e.target.closest('.sortbtn');
+    if (sb) {
+      const key = sb.dataset.sort;
+      if (sortKey !== key) { sortKey = key; sortDir = 1; }
+      else if (sortDir === 1) sortDir = -1;
+      else sortKey = null;
+      render();
+      const again = document.querySelector(`.sortbtn[data-sort="${CSS.escape(key)}"]`);
+      if (again) again.focus();
+      return;
+    }
     const btn = e.target.closest('.caret');
     if (!btn) return;
     const id = btn.dataset.id;

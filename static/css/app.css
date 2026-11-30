@@ -994,3 +994,9 @@ html.side-collapsed .acct-btn { width: 36px; padding: 0; }
 .colpick-actions { display: flex; gap: 6px; padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
 .colpick-item { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; border-radius: 4px; }
 .colpick-item:hover { background: var(--paper); }
+
+/* P&L sortable headings */
+.pnl .sortbtn { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; }
+.pnl .sortbtn:hover { color: var(--ink); text-decoration: underline; }
+.pnl .sortbtn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 3px; }
+.pnl .sortmark { font-size: 9px; color: var(--green); min-width: 8px; }

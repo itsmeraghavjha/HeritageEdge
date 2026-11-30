@@ -232,3 +232,7 @@ MRP (New MRP only) and offer are taken per base month. The old MRP is ignored. S
 ## Choosing P&L columns
 
 The P&L has a "Columns" menu above the table: tick the columns to see, "Show all", or "Key lines only" (volume per day, gross sales, net revenue, gross margin, contribution and MC %, net margin and NM %). The choice is a per-person convenience kept in the browser (`localStorage`, key `heritageedge:pnlcols:v1`), not stored on the server, and at least one column always stays. It changes only what is drawn on screen: "Export to Excel" and the scenario sheet still carry every column. A KAM is only offered the columns down to contribution.
+
+## Sorting the P&L
+
+Click a column heading to sort by it: biggest first, again for smallest first, a third time to return to the original order (the first heading sorts by name, A to Z first). The sort orders the rows within each level, so chains are ordered among themselves and the states inside each chain among themselves; the Total row stays on top. It uses the figure on screen, so in Scenario mode it sorts by the scenario and in Change mode by the change. It affects only the screen (the Excel export keeps its own order) and resets when the page is reloaded.
