@@ -30,7 +30,19 @@
     ['Net margin', 'nm', 'l', true],
     ['NM %', 'nm_pct', 'p', true],
   ];
-  const COLS = COLS_ALL.filter((c) => HE.allowedKey(c[1]));
+  const OFFERED = COLS_ALL.filter((c) => HE.allowedKey(c[1]));
+  const KEY_LINES = ['qty', 'gross', 'net', 'gm', 'cm', 'cm_pct', 'nm', 'nm_pct'];
+  // Which columns to show is a per-person convenience kept in this browser; nothing is stored on the server.
+  const COLS_KEY = 'heritageedge:pnlcols:v1';
+  let hidden = new Set();
+  try { hidden = new Set(JSON.parse(localStorage.getItem(COLS_KEY) || '[]')); } catch (e) { hidden = new Set(); }
+  let COLS = OFFERED;
+  function applyCols() {
+    COLS = OFFERED.filter((c) => !hidden.has(c[1]));
+    if (!COLS.length) { hidden.clear(); COLS = OFFERED; }          // never leave an empty table
+    try { localStorage.setItem(COLS_KEY, JSON.stringify([...hidden])); } catch (e) { /* not kept, still works */ }
+  }
+  applyCols();
   const STRONG = new Set(['net', 'gm', 'cm', 'nm']);
 
   // Volume per day (LPD): litres plus kg added together (one kg counts as one litre), the monthly run-rate divided by
@@ -101,6 +113,28 @@
       ? `Scenario minus baseline. ${HE.lakhUnit(meta)}, volume in thousand packs, volume per day (LPD), percentages in points.`
       : `${HE.lakhUnit(meta)} (1 lakh = 1,00,000). Volume in thousand packs. LPD is litres per day with kg counted as litres (one kg = one litre): litres plus kg ${HE.isMtd(meta) ? 'billed so far' : HE.isForecast(meta) ? 'forecast for the month' : 'for the month'}, divided by ${daysText()} days.`;
   }
+
+  function drawColPicker() {
+    $('colCount').textContent = COLS.length === OFFERED.length ? 'all' : `${COLS.length} of ${OFFERED.length}`;
+    $('colList').innerHTML = OFFERED.map((c) => `<label class="colpick-item"><input type="checkbox" value="${c[1]}"
+      ${hidden.has(c[1]) ? '' : 'checked'}> <span>${c[0]}</span></label>`).join('');
+  }
+  function setCols(hide) {
+    hidden = new Set(hide);
+    applyCols();
+    drawColPicker();
+    if (data) render();
+  }
+  $('colList').addEventListener('change', () => {
+    const shown = new Set([...$('colList').querySelectorAll('input:checked')].map((i) => i.value));
+    if (!shown.size) { drawColPicker(); return; }                  // keep at least one column
+    setCols(OFFERED.filter((c) => !shown.has(c[1])).map((c) => c[1]));
+  });
+  $('colAll').addEventListener('click', () => setCols([]));
+  $('colKey').addEventListener('click', () => setCols(OFFERED.filter((c) => !KEY_LINES.includes(c[1])).map((c) => c[1])));
+  document.addEventListener('click', (e) => { if (!e.target.closest('#colPick')) $('colPick').open = false; });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('colPick').open = false; });
+  drawColPicker();
 
   function allIds(nodes, out) {
     nodes.forEach((n) => { if (n.children) { out.push(n.id); allIds(n.children, out); } });

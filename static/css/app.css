@@ -984,3 +984,13 @@ html.side-collapsed .acct-btn { width: 36px; padding: 0; }
     @bottom-left { content: "Heritage Foods. For internal use."; font-size: 9pt; color: #566a5d; }
     @bottom-right { content: "Page " counter(page) " of " counter(pages); font-size: 9pt; color: #566a5d; } }
 }
+
+/* P&L column picker */
+.colpick { position: relative; }
+.colpick > summary { list-style: none; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; }
+.colpick > summary::-webkit-details-marker { display: none; }
+.colpick-panel { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: 260px; max-height: 70vh; overflow: auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px; box-shadow: 0 8px 24px rgba(0, 0, 0, .12); }
+.colpick-actions { display: flex; gap: 6px; padding-bottom: 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.colpick-item { display: flex; align-items: center; gap: 8px; padding: 5px 4px; cursor: pointer; border-radius: 4px; }
+.colpick-item:hover { background: var(--paper); }

@@ -32,6 +32,16 @@
       <button type="button" role="radio" data-mode="sim" aria-checked="false">Scenario</button>
       <button type="button" role="radio" data-mode="delta" aria-checked="false">Change</button>
     </div>
+    <details class="colpick" id="colPick">
+      <summary class="btn btn-small">Columns: <span id="colCount">all</span></summary>
+      <div class="colpick-panel">
+        <div class="colpick-actions">
+          <button type="button" class="btn btn-small" id="colAll">Show all</button>
+          <button type="button" class="btn btn-small" id="colKey">Key lines only</button>
+        </div>
+        <div class="colpick-list" id="colList"></div>
+      </div>
+    </details>
     <button type="button" class="btn btn-small" id="expandAll">Expand all</button>
     <button type="button" class="btn btn-small" id="collapseAll">Collapse all</button>
   </div>

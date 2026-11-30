@@ -227,3 +227,8 @@ The Data page lists 26 integrity checks (units, coverage, MIS match, tax and off
 Offer per base month: the build reads each base month's offer text column (average if several), not the offer file's latest-month numbers. On-invoice offers lower the invoice price; off-invoice claims are paid later and may not be in billing (a data check measures this).
 
 MRP (New MRP only) and offer are taken per base month. The old MRP is ignored. See `docs/DATA.md`.
+
+
+## Choosing P&L columns
+
+The P&L has a "Columns" menu above the table: tick the columns to see, "Show all", or "Key lines only" (volume per day, gross sales, net revenue, gross margin, contribution and MC %, net margin and NM %). The choice is a per-person convenience kept in the browser (`localStorage`, key `heritageedge:pnlcols:v1`), not stored on the server, and at least one column always stays. It changes only what is drawn on screen: "Export to Excel" and the scenario sheet still carry every column. A KAM is only offered the columns down to contribution.
