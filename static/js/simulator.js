@@ -479,15 +479,9 @@
 
   /* ---------- unsaved changes ---------- */
   // Levers that are not saved as a scenario: asked about when leaving through a menu link, and the browser asks when the tab is closed.
-  const MARK_KEY = 'heritageedge:savedmark:v1';
-  const fingerprint = () => JSON.stringify([HE.leversPayload(state), state.scope]);
-  const hasWork = () => Object.keys(HE.DEFAULTS).some((k) => Number(state.levers[k]) !== HE.DEFAULTS[k]) || HE.adjustCount(state.adjust) > 0;
-  let savedMark = null;
-  try { savedMark = sessionStorage.getItem(MARK_KEY); } catch (e) { /* no storage: treat as nothing saved */ }
-  function markSaved() {
-    savedMark = fingerprint();
-    try { sessionStorage.setItem(MARK_KEY, savedMark); } catch (e) { /* ignore */ }
-  }
+  const fingerprint = () => HE.fingerprint(state);
+  let savedMark = HE.readSavedMark();
+  function markSaved() { savedMark = HE.markSaved(state); }
   const unsaved = () => hasWork() && fingerprint() !== savedMark;
   let pendingHref = null;
   const leaveDialog = $('leaveDialog');
@@ -519,7 +513,9 @@
     meta = m;
     HE.showPeriod(meta);
     $('plUnit').textContent = HE.lakhUnit(meta);
+    const wasSaved = savedMark !== null && fingerprint() === savedMark;
     state.scope = HE.pruneSelection(state.scope, meta.dims);
+    if (wasSaved) markSaved();                          // tidying the scope against the data is not a change to save
     renderLevers();
     renderScope();
     renderLoadSelect();

@@ -234,6 +234,7 @@
       const out = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(out.error || 'The scenario could not be saved.');
       $('saveDialog').close();
+      HE.markSaved(state);                                  // the simulator must not ask to save this again
       if (thenView) { window.location.href = `/scenarios/${out.id}`; return; }
       $('sheetNoteText').textContent += ' Saved as a scenario.';
       $('sheetSaveBtn').hidden = true;

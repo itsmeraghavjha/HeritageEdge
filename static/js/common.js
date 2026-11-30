@@ -141,6 +141,24 @@
     };
   }
   function saveState(state) { write(STATE_KEY, state, sessionStorage); }
+
+  // "Is this work saved as a scenario?" A snapshot of the levers and scope that does not depend on the order things were
+  // ticked or typed is kept per tab when a scenario is saved (from the simulator or after a sheet upload on the P&L); the
+  // simulator compares it with the current work when someone leaves. Same work always gives the same text.
+  const MARK_KEY = 'heritageedge:savedmark:v1';
+  const canon = (v) => {
+    if (Array.isArray(v)) return v.map(canon).map((x) => JSON.stringify(x)).sort().map((x) => JSON.parse(x));
+    if (v && typeof v === 'object') return Object.keys(v).sort().reduce((o, k) => { o[k] = canon(v[k]); return o; }, {});
+    return typeof v === 'number' || (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) ? Number(v) : v;
+  };
+  const fingerprint = (state) => JSON.stringify(canon([leversPayload({ levers: state.levers, adjust: normalizeAdjust(state.adjust) }),
+    normalizeSelection(state.scope)]));
+  function readSavedMark() { try { return sessionStorage.getItem(MARK_KEY); } catch (e) { return null; } }
+  function markSaved(state) {
+    const m = fingerprint(state);
+    try { sessionStorage.setItem(MARK_KEY, m); } catch (e) { /* no storage: the leave prompt may show */ }
+    return m;
+  }
   function loadSaved() {
     const list = read(SAVED_KEY, null) || read('heritageedge:saved:v1', []);
     return list.map((x) => Object.assign({}, x, { scope: normalizeSelection(x.scope), adjust: normalizeAdjust(x.adjust) }));
@@ -502,7 +520,7 @@
   window.HE = {
     LIMITED, allowedKey, isMtd, isForecast, lakhUnit, periodText, showPeriod,
     DEFAULTS, GROUPS, FLAT, PRESETS, trackLever,
-    loadState, saveState, loadSaved, storeSaved, emptyScope,
+    loadState, saveState, fingerprint, readSavedMark, markSaved, loadSaved, storeSaved, emptyScope,
     normalizeSelection, pruneSelection, describeSelection, hasSelection, buildSelectors,
     ADJUST_DIMS, ADJUST_KEYS, normalizeAdjust, adjustCount, leversPayload,
     postJson, download, uploadFile, transfer, inr, inrSigned, lakh, lakhSigned, thousands, pct, pp, rel, relText, tone, esc,
