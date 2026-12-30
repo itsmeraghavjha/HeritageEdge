@@ -16,7 +16,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from . import bedrock, data, scenarios, simulate
+from . import bedrock, data, optimise, scenarios, simulate
 
 MAX_MESSAGE = 1500            # characters in one question
 MAX_HISTORY = 10              # earlier messages sent along for context
@@ -379,6 +379,77 @@ def tool_make_chart(ctx, args):
             "figures": chart.get("steps") or chart["series"], "notes": notes, "units": UNITS}
 
 
+PLAIN = {"price_change_pct": "price {:+g}%", "promo_add_pp": "promo {:+g} points", "trade_margin_add_pp": "trade margin {:+g} points",
+         "rebate_add_pp": "rebate {:+g} points"}
+NEEDS = ("goal", "by", "levers", "max_volume_fall_pct")
+DEFAULTS = {"goal": "cm", "by": "chain", "levers": list(optimise.LEVERS), "max_volume_fall_pct": 0}
+
+
+def tool_find_opportunities(ctx, args):
+    """Searches for the best moves with the engine's optimiser. It will not start until the person's rules are known."""
+    missing = [k for k in NEEDS if args.get(k) in (None, "", [])]
+    decided = args.get("person_said_you_decide") is True
+    used = {}
+    if missing and not decided:
+        raise ToolError("Do not choose these for the person. Ask them first, then call again: "
+                        + "; ".join({"goal": "what to maximise (cm = contribution in rupees, or cm_pct = contribution percentage)",
+                                     "by": "what to look for moves in (chain, state, family = category, or sku)",
+                                     "levers": "which levers may move and how far (price, promo, trade margin, rebate)",
+                                     "max_volume_fall_pct": "how far a group's volume may fall (0 means not at all)"}[k] for k in missing)
+                        + ". If they say you decide, call again with person_said_you_decide true and tell them the defaults.")
+    for k in missing:
+        used[k] = DEFAULTS[k]
+    goal, by = args.get("goal") or DEFAULTS["goal"], args.get("by") or DEFAULTS["by"]
+    levers = args.get("levers") or DEFAULTS["levers"]
+    fall = DEFAULTS["max_volume_fall_pct"] if "max_volume_fall_pct" in missing else args.get("max_volume_fall_pct")
+    ranges = args.get("ranges") or {}
+    if not isinstance(ranges, dict):
+        raise ToolError("ranges must be an object like {\"price_change_pct\": [-2, 2]}.")
+    scope = _selection(ctx, args.get("scope"))
+    try:
+        res = optimise.optimise(goal, by, levers, ranges, fall, args.get("need_gain_without_volume") is not False, scope,
+                                args.get("top") or 5, ctx.allowed)
+    except optimise.OptimiseError as exc:
+        raise ToolError(str(exc)) from None
+
+    def side(m):
+        out = {"cm": _lakh(m["cm"]), "cm_pct": _pct(m["cm_pct"]), "net": _lakh(m["net"]), "lpd": round(m["vol"] / ctx.days)}
+        return out
+    moves = [{"group": m["group"], "move": [PLAIN[k].format(v) for k, v in m["levers"].items()],
+              "volume_change_assumed_pct": m["volume_change_pct"], "baseline": side(m["baseline"]), "scenario": side(m["scenario"]),
+              "contribution_change": _lakh(m["scenario"]["cm"] - m["baseline"]["cm"]),
+              "contribution_pct_change_points": round(100 * (m["scenario"]["cm_pct"] - m["baseline"]["cm_pct"]), 2),
+              "pays_without_any_volume_change": m["pays_without_volume"],
+              "extra_volume_needed_to_hold_contribution_pct": None if m["breakeven"]["extra_volume_needed_pct"] is None else round(m["breakeven"]["extra_volume_needed_pct"], 1),
+              "at_edge_of_allowed_range": [PLAIN[k].split(" {")[0] for k in m["at_range_limit"]],
+              "current_promo_pct": round(m["current_promo_pct"], 1), "current_trade_margin_pct": round(m["current_trade_margin_pct"], 1)}
+             for m in res["moves"]]
+    result = {"goal": "maximise contribution" if goal == "cm" else "maximise contribution percentage",
+              "looked_at": f"{res['groups_considered']} groups by {by}", "groups_with_a_move": res["groups_with_a_move"],
+              "rules": {"levers_allowed": res["levers_allowed"], "ranges": res["ranges"], "volume_may_fall_pct": res["max_volume_fall_pct"],
+                        "only_moves_that_pay_without_extra_volume": res["need_gain_without_volume"]},
+              "defaults_used_because_person_said_you_decide": used, "moves": moves, "method": res["method"],
+              "search_finished": res["complete"], "units": UNITS}
+    notes = ["Volume change is the elasticity model's assumption, not a forecast. 'pays_without_any_volume_change' needs no assumption.",
+             "Each move is judged on its own group; the moves add up."]
+    if not moves:
+        notes.append("No move met the rules. Tell the person plainly, and offer to allow some volume fall or widen the ranges; do not suggest anything else.")
+    if any(m["at_edge_of_allowed_range"] for m in moves):
+        notes.append("Where a lever is at the edge of its allowed range, the result is set by the range, not by the data. Say so.")
+    if not res["complete"]:
+        notes.append("The search stopped at its time limit, so some groups were not checked.")
+    result["notes"] = notes
+    if res["adjust"]:                                    # the engine's own total for the moves taken together
+        out = simulate.simulate({"adjust": res["adjust"]}, scope, ctx.allowed)
+        base, sim = _metrics(out["base"], ctx), _metrics(out["sim"], ctx)
+        result["all_moves_together"] = {"baseline": base, "scenario": sim, "change": {k: round(sim[k] - base[k], 2) for k in sim}}
+        if len(ctx.proposals) < MAX_PROPOSALS:
+            ctx.proposals.append({"label": f"Top {len(moves)} moves by {by}", "levers": {k: 0 for k in LEVER_KEYS}, "scope": scope, "adjust": res["adjust"],
+                                  "cm_change": result["all_moves_together"]["change"]["cm"],
+                                  "cm_change_pct": None if not out["base"]["cm"] else round(100 * (out["sim"]["cm"] - out["base"]["cm"]) / abs(out["base"]["cm"]), 1)})
+    return simulate.strip_below_cm(result) if ctx.limited else result
+
+
 def tool_list_saved_scenarios(ctx, args):
     rows = scenarios.listing(ctx.user)[:25]
     return {"count": len(rows), "scenarios": [{"id": s["id"], "name": s["name"], "note": s.get("note") or "",
@@ -453,6 +524,19 @@ TOOLS = {
                 "levers": {"type": "object", "properties": {k: {"type": "number"} for k in simulate.ADJUST_LEVERS}}},
                 "required": ["dimension", "name", "levers"]}}},
             "required": ["kind"]}}}),
+    "find_opportunities": (tool_find_opportunities, {
+        "name": "find_opportunities",
+        "description": "Search for the best commercial moves (price, promo, trade margin, rebate) per chain, state, category or SKU, within rules the person sets, using the engine. Use it for quick wins, low-hanging fruit, best moves and better mix instead of trying scenarios by hand. It refuses to run until you have the person's goal, what to look in, which levers may move and how far, and how far volume may fall: ask them first. Returns ranked moves with the engine's figures, and the top moves together appear as a button to open in the simulator. Nothing is saved.",
+        "inputSchema": {"json": {"type": "object", "properties": {
+            "goal": {"type": "string", "enum": list(optimise.GOALS), "description": "cm = maximise contribution (rupees); cm_pct = maximise contribution percentage"},
+            "by": {"type": "string", "enum": list(optimise.BY), "description": "what to look for moves in; family = product category"},
+            "levers": {"type": "array", "items": {"type": "string", "enum": list(optimise.LEVERS)}, "description": "which levers may move"},
+            "ranges": {"type": "object", "description": "optional {lever: [low, high]} for how far each may move; defaults price +-3, promo +-3, trade margin +-2, rebate +-2"},
+            "max_volume_fall_pct": {"type": "number", "description": "how far a group's volume may fall under the elasticity model; 0 = not at all"},
+            "need_gain_without_volume": {"type": "boolean", "description": "default true: only moves that pay even if volume does not respond"},
+            "scope": {"type": "object", "description": "{dimension: [names]} to look only at some rows"},
+            "top": {"type": "integer", "description": f"most moves to return, default 5, at most {optimise.MAX_TOP}"},
+            "person_said_you_decide": {"type": "boolean", "description": "true only if the person told you to choose; the defaults are then goal cm, by chain, all four levers, volume may not fall"}}}}}),
     "list_saved_scenarios": (tool_list_saved_scenarios, {
         "name": "list_saved_scenarios",
         "description": "The scenarios this person may see that were saved earlier: id, name, purpose and who saved it.",
@@ -508,6 +592,12 @@ def system_prompt(limited):
         "- If you are not sure, or a tool gave an error or less than was needed, say so plainly instead of answering anyway.",
         "- Contribution (MC) = gross margin - over/under - S&D. Net margin (NM) = contribution - P&A - interest - marketing.",
         "- In a scenario the volume change is an assumption, not a forecast. Say which one you assumed, and prefer break-even, which needs no assumption.",
+        "",
+        "Finding opportunities:",
+        "- For quick wins, low-hanging fruit, best moves or a better mix, use find_opportunities. Do not try scenarios by hand to look for the best one.",
+        "- It needs the person's goal, what to look in (chain, state, category or SKU), which levers may move and how far, and how far volume may fall. Ask for these first. Do not choose them for the person unless they say you decide.",
+        "- Report each move with its levers, the volume change the model assumed, whether it pays without any volume change, and any lever at the edge of its range (then the range, not the data, set it). Say that the search is stepwise, not exhaustive, and the volume response is an assumption.",
+        "- If it finds nothing, say so plainly and offer to allow some volume fall or widen the ranges. Never invent a suggestion the tool did not return.",
         "",
         "Charts:",
         "- Use make_chart when the person asks for a chart, graph, picture or to see something, or when three or more groups, or a scenario's step-by-step effect on contribution, is clearer drawn. Otherwise do not.",

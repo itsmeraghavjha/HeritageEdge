@@ -1,0 +1,103 @@
+"""The optimiser: its figures are the simulator's, it obeys the rules it is given, and it refuses to run without them.
+Sample data only."""
+import math
+
+import pytest
+
+from engine import data, optimise, simulate as sim
+
+
+def run(**kw):
+    args = dict(goal="cm", by="chain", levers=list(optimise.LEVERS), max_volume_fall_pct=2)
+    args.update(kw)
+    return optimise.optimise(**args)
+
+
+def test_the_moves_together_equal_what_the_simulator_says_for_the_same_changes():
+    out = run()
+    assert out["moves"]
+    res = sim.simulate({"adjust": out["adjust"]}, {})
+    assert math.isclose(res["sim"]["cm"] - res["base"]["cm"], sum(m["score"] for m in out["moves"]), rel_tol=1e-9)
+    for m in out["moves"]:                                   # and each move on its own
+        one = sim.simulate({"adjust": {"chain": {str(m["group_id"]): out["adjust"]["chain"][str(m["group_id"])]}}}, {})
+        assert math.isclose(one["sim"]["cm"] - one["base"]["cm"], m["score"], rel_tol=1e-9)
+
+
+def test_the_volume_rule_is_kept_for_every_group():
+    for fall in (0, 1, 3):
+        for m in run(max_volume_fall_pct=fall)["moves"]:
+            assert m["volume_change_pct"] >= -fall - 1e-9
+
+
+def test_nothing_is_found_when_volume_may_not_fall_at_all_on_this_data_and_a_wider_rule_finds_more():
+    assert run(max_volume_fall_pct=0)["moves"] == []
+    assert len(run(max_volume_fall_pct=5)["moves"]) >= len(run(max_volume_fall_pct=2)["moves"]) > 0
+
+
+def test_only_moves_that_pay_without_extra_volume_by_default_and_their_breakeven_agrees():
+    for m in run(max_volume_fall_pct=5)["moves"]:
+        assert m["pays_without_volume"] and m["breakeven"]["status"] == "ahead" and m["breakeven"]["extra_volume_needed_pct"] <= 0
+
+
+def test_levers_stay_inside_the_ranges_and_only_the_allowed_levers_move():
+    out = run(levers=["price_change_pct", "promo_add_pp"], ranges={"price_change_pct": [-1, 1], "promo_add_pp": [0, 2]}, max_volume_fall_pct=5)
+    for m in out["moves"]:
+        assert set(m["levers"]) <= {"price_change_pct", "promo_add_pp"}
+        assert abs(m["levers"].get("price_change_pct", 0)) <= 1 and 0 <= m["levers"].get("promo_add_pp", 0) <= 2
+
+
+def test_a_range_wider_than_the_engines_limits_is_cut_to_them():
+    for m in run(ranges={"price_change_pct": [-100, 100]}, max_volume_fall_pct=50)["moves"]:
+        lo, hi = sim.LIMITS["price_change_pct"]
+        assert lo <= m["levers"].get("price_change_pct", 0) <= hi
+
+
+def test_a_promo_cut_never_goes_below_what_the_group_has_today():
+    out = run(levers=["promo_add_pp"], ranges={"promo_add_pp": [-5, 0]}, max_volume_fall_pct=50, need_gain_without_volume=True)
+    for m in out["moves"]:
+        assert -m["levers"].get("promo_add_pp", 0) <= m["current_promo_pct"] + 1e-9
+
+
+def test_scope_limits_where_it_looks_and_other_dimensions_work():
+    chain = data.OPTIONS["chain"][0]["id"]
+    out = run(scope={"chain": [chain]}, by="state", max_volume_fall_pct=5)
+    assert out["groups_considered"] <= len(data.OPTIONS["state"])
+    for dim in ("family", "sku"):
+        assert run(by=dim, max_volume_fall_pct=5)["by"] == dim
+
+
+def test_the_contribution_percentage_goal_never_trades_rupees_for_percent():
+    for m in run(goal="cm_pct", max_volume_fall_pct=5, need_gain_without_volume=False)["moves"]:
+        assert m["scenario"]["cm"] >= m["baseline"]["cm"] - 1e-6 and m["scenario"]["cm_pct"] > m["baseline"]["cm_pct"]
+
+
+def test_only_the_rows_a_person_may_see_are_searched():
+    allowed = [i for i, r in enumerate(data.ROWS) if r["chain"] == data.OPTIONS["chain"][0]["id"]]
+    out = run(allowed=allowed, max_volume_fall_pct=5)
+    assert out["groups_considered"] == 1 and {m["group_id"] for m in out["moves"]} <= {data.OPTIONS["chain"][0]["id"]}
+    res = sim.simulate({"adjust": out["adjust"]}, {}, allowed)
+    assert math.isclose(res["sim"]["cm"] - res["base"]["cm"], sum(m["score"] for m in out["moves"]), rel_tol=1e-9)
+
+
+def test_moves_sit_at_the_edge_of_a_range_are_flagged():
+    out = run(ranges={"price_change_pct": [-1, 1]}, levers=["price_change_pct"], max_volume_fall_pct=5)
+    assert out["moves"] and all(m["at_range_limit"] == ["price_change_pct"] for m in out["moves"])
+
+
+def test_a_bad_set_of_rules_is_refused_with_a_clear_message():
+    for bad in (dict(goal="profit"), dict(by="colour"), dict(levers=[]), dict(levers=["magic"]), dict(max_volume_fall_pct=-1),
+                dict(max_volume_fall_pct="lots"), dict(ranges={"price_change_pct": [3, -3]}), dict(top="many")):
+        with pytest.raises(optimise.OptimiseError):
+            run(**bad)
+
+
+def test_the_time_limit_stops_the_search_and_says_so():
+    out = run(max_seconds=-1)
+    assert out["complete"] is False and out["moves"] == []
+
+
+def test_the_volume_multiplier_refactor_leaves_the_suggestion_unchanged():
+    lv = sim.parse_levers({"price_change_pct": 2, "promo_add_pp": 1, "trade_margin_add_pp": 1})
+    rows = data.ROWS
+    expect = sum(r["units"] * sim.volume_multiplier(r, lv) for r in rows) / sum(r["units"] for r in rows) - 1
+    assert math.isclose(sim.suggested_volume_change(lv, sim.parse_scope({})), expect, rel_tol=1e-12)

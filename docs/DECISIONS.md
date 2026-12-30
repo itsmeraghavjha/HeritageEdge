@@ -53,3 +53,11 @@ Why things are the way they are. Add to this file when you change direction, so 
 - **COGS lever replaced the milk lever.** The MIS gives one COGS number with no split between milk, packing and conversion, so a "milk share" per family was an invented assumption. The simulator now has one lever, COGS change %, which scales the whole line. To model a milk price move, work out what share of COGS it is and enter the resulting percentage. Scenarios saved earlier with the milk lever ignore it and need that value re-entered.
 - **Assistant: may figures go to AWS?** Each assistant question sends the question and the aggregated figures a tool returned (chains, states, categories; never single rows) to Amazon Bedrock. Run it on the sample data only until IT and security approve this, decide whether Bedrock invocation logging may be on (it would store figures), and choose the model after comparing a few on a set of real-style questions (tool-calling accuracy and cost). The setup is in `BEDROCK_SETUP.md`; it was built against a stand-in and is not yet tried on a real AWS account.
 - **Assistant: volume response.** A scenario the assistant runs uses a volume change that is an assumption. The next step for better suggestions is to learn volume response from past promos by chain, then add an optimiser in the engine (search over levers under limits such as minimum volume and MC %) with the assistant as its front end.
+
+## Open: how far to trust the optimiser's volume response
+
+`engine/optimise.py` assumes volume responds the way `config/assumptions.csv` says (elasticities by product family, a promo boost
+and shelf-push constants). Those are assumptions, not measured from our sales, so the moves it ranks are only as good as they are.
+Before the team acts on a suggestion: (1) check the elasticities against what actually happened after past price and promo
+changes, (2) keep "only moves that pay without extra volume" on, and (3) treat any move at the edge of its allowed range as set by
+the range. Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.

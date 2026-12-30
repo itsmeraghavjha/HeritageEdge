@@ -346,19 +346,24 @@ def suggested_volume_change(lv, scope, rows=None, adjust=None):
     for r in (data.ROWS if rows is None else rows):
         if not in_scope(r, scope):
             continue
-        rl = resolve(r)
-        price = rl.price_change_pct / 100
-        promo_add, trade_add, rebate_add = rl.promo_add_pp / 100, rl.trade_margin_add_pp / 100, rl.rebate_add_pp / 100
-        trade = min(0.4, max(0.0, r["trade"] + trade_add))
-        promo_delta = max(0.0, r["promo_rate"] + promo_add) - r["promo_rate"]
-        promo_ratio = 1 - PROMO_PASS_THROUGH * promo_delta * (1 - r["trade"])
-        e = r["e"]
-        mult = (1 + price) ** e * promo_ratio ** (e * PROMO_RESPONSE_BOOST)
-        mult *= 1 + PUSH_PER_PP_TRADE * (trade - r["trade"]) * 100
-        mult *= 1 + PUSH_PER_PP_REBATE * (max(-0.5, r["other_rate"] + rebate_add) - r["other_rate"]) * 100
-        num += r["units"] * max(0.0, mult)
+        num += r["units"] * volume_multiplier(r, resolve(r))
         den += r["units"]
     return num / den - 1 if den else 0.0
+
+
+def volume_multiplier(r, rl):
+    """What the elasticities say one row's volume would be times, for the price, promo and chain-term levers in `rl`.
+    The same assumption as `suggested_volume_change` (a hint, not a forecast)."""
+    price = rl.price_change_pct / 100
+    promo_add, trade_add, rebate_add = rl.promo_add_pp / 100, rl.trade_margin_add_pp / 100, rl.rebate_add_pp / 100
+    trade = min(0.4, max(0.0, r["trade"] + trade_add))
+    promo_delta = max(0.0, r["promo_rate"] + promo_add) - r["promo_rate"]
+    promo_ratio = 1 - PROMO_PASS_THROUGH * promo_delta * (1 - r["trade"])
+    e = r["e"]
+    mult = (1 + price) ** e * promo_ratio ** (e * PROMO_RESPONSE_BOOST)
+    mult *= 1 + PUSH_PER_PP_TRADE * (trade - r["trade"]) * 100
+    mult *= 1 + PUSH_PER_PP_REBATE * (max(-0.5, r["other_rate"] + rebate_add) - r["other_rate"]) * 100
+    return max(0.0, mult)
 
 
 def volume_ladder(lv, scope, sims=None, rows=None, base=None, adjust=None):

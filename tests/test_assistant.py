@@ -300,3 +300,62 @@ def test_charts_reach_the_browser_with_the_answer(world, on):
     out = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "chart contribution by state"}).get_json()
     assert out["reply"] == "Telangana leads." and out["tools"] == ["make_chart"] and out["charts"][0]["title"] == "Contribution by state"
     assert result_of(fake)["chart_shown_to_the_person"] is True
+
+
+# ---------- finding opportunities ----------
+def test_the_search_will_not_start_until_the_persons_rules_are_known(world):
+    ctx = ctx_for("ceo@example.com")
+    err = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm"})[0])["error"]
+    assert "Ask them first" in err and "how far a group's volume may fall" in err and "what to maximise" not in err
+    assert ctx.proposals == [] and "error" in json.loads(assistant.run_tool(ctx, "find_opportunities", {})[0])
+
+
+def test_when_the_person_says_you_decide_the_defaults_are_used_and_reported(world):
+    ctx = ctx_for("ceo@example.com")
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 2})[0])
+    assert out["defaults_used_because_person_said_you_decide"]["goal"] == "cm" and out["rules"]["volume_may_fall_pct"] == 2
+    assert out["moves"] and all("lpd" in m["baseline"] for m in out["moves"])
+
+
+def test_the_moves_reported_are_the_engines_and_open_in_the_simulator_as_one_button(world):
+    ctx = ctx_for("ceo@example.com")
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct", "promo_add_pp"],
+                                                                     "max_volume_fall_pct": 3})[0])
+    p = ctx.proposals[0]
+    res = simulate.simulate({"adjust": p["adjust"]}, p["scope"], None)
+    assert out["all_moves_together"]["change"]["cm"] == round((res["sim"]["cm"] - res["base"]["cm"]) / 1e5, 2) == p["cm_change"]
+    assert sum(m["contribution_change"] for m in out["moves"]) == pytest.approx(p["cm_change"], abs=0.05 * len(out["moves"]))
+    assert all(m["pays_without_any_volume_change"] for m in out["moves"]) and scenarios.listing(users.get_by_email("ceo@example.com")) == []
+
+
+def test_finding_nothing_is_reported_plainly(world):
+    ctx = ctx_for("ceo@example.com")
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["promo_add_pp"], "max_volume_fall_pct": 0})[0])
+    assert out["moves"] == [] and any("No move met the rules" in n for n in out["notes"]) and ctx.proposals == []
+
+
+def test_a_kam_searches_only_their_own_chains_and_sees_nothing_below_contribution(world):
+    kam, lead = ctx_for("asha@example.com"), ctx_for("ceo@example.com")
+    out = json.loads(assistant.run_tool(kam, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 5})[0])
+    assert {m["group"] for m in out["moves"]} <= set(assistant._values(kam, "chain").values())
+    flat = json.dumps(out)
+    assert '"nm"' not in flat and '"nm_pct"' not in flat
+    other = next(iter(set(assistant._values(lead, "chain").values()) - set(assistant._values(kam, "chain").values())))
+    assert "error" in json.loads(assistant.run_tool(kam, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct"],
+                                                                                "max_volume_fall_pct": 3, "scope": {"chain": [other]}})[0])
+
+
+def test_bad_rules_come_back_as_errors_the_model_can_fix(world):
+    ctx = ctx_for("ceo@example.com")
+    base = {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 2}
+    for bad in ({"goal": "profit"}, {"by": "colour"}, {"levers": ["magic"]}, {"max_volume_fall_pct": 99}, {"ranges": "wide"}, {"ranges": {"price_change_pct": [3, -3]}}):
+        assert "error" in json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, **bad})[0]), bad
+
+
+def test_the_instructions_make_the_model_ask_for_the_rules_before_searching(world, on):
+    fake = Fake(says("ok"))
+    bedrock.set_client(fake)
+    client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "quick wins?"})
+    system = fake.calls[0]["system"][0]["text"]
+    assert "find_opportunities" in system and "Do not choose them for the person" in system and "stepwise, not exhaustive" in system
+    assert "find_opportunities" in [t["toolSpec"]["name"] for t in fake.calls[0]["toolConfig"]["tools"]]

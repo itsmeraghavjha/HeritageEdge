@@ -243,10 +243,10 @@ Click a column heading to sort by it: biggest first, again for smallest first, a
 The Assistant screen is a chat that answers questions about the P&L and proposes scenarios. It is off until `BEDROCK_MODEL_ID` is
 set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go to Bedrock.
 
-**The model does not do the maths and never sees the dataset.** It is given six tools that call the engine: `list_options`
+**The model does not do the maths and never sees the dataset.** It is given seven tools that call the engine: `list_options`
 (names of chains, states, categories and so on), `get_pnl` (baseline P&L by up to three dimensions, sorted and cut to the top
 groups), `run_scenario` (levers, scope and per-chain/category/SKU/state adjustments through `simulate.simulate`: baseline against
-scenario, contribution bridge, break-even), `make_chart` (see below), `list_saved_scenarios` and `explain_saved_scenario` (`scenarios.summary`). Results are
+scenario, contribution bridge, break-even), `make_chart` and `find_opportunities` (see below), `list_saved_scenarios` and `explain_saved_scenario` (`scenarios.summary`). Results are
 aggregated groups in rupees lakh, litres per day and percentages, so every figure in an answer comes from the same code as the screens.
 
 **It asks first and does not guess.** The instructions (`system_prompt`) tell the model to be sure what is being asked before it
@@ -262,6 +262,27 @@ numbers. Kinds: `bars` (one measure by one dimension, baseline), `compare` (base
 not see are refused, names resolve only among visible rows, at most three charts and 20 bars per answer, and a chart says its basis
 (baseline or the scenario and its assumed volume), its unit and any cut or clamp. "Show the figures" under each chart lists the exact
 numbers. The browser draws plain SVG (`static/js/assistant.js`); nothing about a chart is stored.
+
+**Finding opportunities (the optimiser).** `engine/optimise.py` searches for the commercial moves (price, promo, trade margin,
+rebate) that improve a goal the most, and `find_opportunities` hands the result to the assistant. It adds no maths of its own:
+each candidate is worked out with `simulate.calc_row`, the volume response is `simulate.volume_multiplier` (the same elasticity
+assumption as the simulator's "model suggests" hint), and each move's break-even is `simulate.breakeven`. The moves taken together
+equal `simulate.simulate` for the same per-group adjustments (tested), so a suggestion opens in the simulator with the same numbers.
+
+The person sets the rules and the tool refuses to run without them (unless they said "you decide", which is then reported):
+the goal (maximise contribution in rupees, or contribution percentage without losing rupees), what to look in (chain, state,
+category or SKU), which levers may move and how far (steps of 1; defaults price ±3 %, promo ±3 points, trade margin ±2, rebate ±2,
+always inside `LIMITS`), and how far a group's volume may fall (0 means not at all). A move counts only if the elasticity model
+keeps that group's volume inside the rule, and, by default, only if it pays at today's volume with no extra sales
+(`pays_without_volume`), so the gain does not hang on the volume assumption. A promo or trade-margin cut cannot go below what the
+group has today.
+
+**What it does not do.** It is a stepwise search per group (one lever at a time until nothing improves), not an exhaustive one, so
+a better combination can exist. Each group is judged alone, so the moves add up exactly; plant capacity, shelf space, what a chain
+will accept and competitors are not known to it. The volume response is the elasticity assumption, not a forecast, so a result is
+only as good as `config/assumptions.csv`. Moves that sit at the edge of an allowed range are flagged: there the range, not the data,
+set the answer. On the sample data, with volume not allowed to fall at all, it finds nothing; allowing a small fall mostly pushes
+price to the top of its range. A time limit (20 seconds) stops the search and says it did.
 
 **Who may see what.** Every tool runs on the signed-in person's allowed rows. Names it can look up are only those in those rows, so a
 KAM cannot learn a chain outside their accounts, and for a KAM everything below contribution is left out (and stripped again with

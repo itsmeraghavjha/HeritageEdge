@@ -1,0 +1,182 @@
+"""Finds the commercial moves that improve contribution the most, within rules the person sets.
+
+It does not add any maths of its own. Every candidate is worked out with `simulate.calc_row`, the volume response is the
+same elasticity assumption as `simulate.suggested_volume_change` (`simulate.volume_multiplier`), and the break-even of each
+move is `simulate.breakeven`. What is new is the search over lever values, group by group.
+
+How it searches (stated so nobody has to guess): rows are grouped by one dimension (chain, state, category or SKU). For each
+group it starts from no change and moves one lever at a time to the value that improves the goal most, repeating until nothing
+improves. That is a stepwise search, not an exhaustive one, so a better combination can exist. Each group is judged on its own;
+the groups do not share anything, so the moves add up exactly.
+
+Rules the person must supply (the caller refuses to run without them): the goal, the dimension, the levers that may move, how
+far each may move, and how far a group's volume may fall. A move counts only if, in that group,
+  - the elasticity model says volume falls no more than the person allowed (an assumption, never a forecast), and
+  - when asked for (default), the change in what each pack earns pays on its own at today's volume (`pays_without_volume`),
+    so the gain does not depend on the volume assumption.
+"""
+import math
+import time
+
+from . import data, simulate
+from .simulate import Levers, LIMITS, calc_row
+
+GOALS = ("cm", "cm_pct")
+BY = ("chain", "state", "family", "sku")
+LEVERS = ("price_change_pct", "promo_add_pp", "trade_margin_add_pp", "rebate_add_pp")
+DEFAULT_RANGES = {"price_change_pct": (-3.0, 3.0), "promo_add_pp": (-3.0, 3.0), "trade_margin_add_pp": (-2.0, 2.0), "rebate_add_pp": (-2.0, 2.0)}
+MAX_SWEEPS = 4
+MAX_TOP = 10
+DEFAULT_SECONDS = 20.0
+METHOD = ("Stepwise search per group (one lever at a time, steps of 1, until nothing improves), not an exhaustive search. "
+          "Volume response uses the elasticity assumptions and is not a forecast.")
+
+
+class OptimiseError(ValueError):
+    """The rules given cannot be searched. The message says what to fix."""
+
+
+def _grid(lever, bounds, cur_promo_pp, cur_trade_pp):
+    lo, hi = bounds
+    lo, hi = max(lo, LIMITS[lever][0]), min(hi, LIMITS[lever][1])
+    values = [float(v) for v in range(math.ceil(lo), math.floor(hi) + 1)]
+    # A promo or trade-margin cut cannot go below what the group has today: below zero the engine would just stop at zero.
+    if lever == "promo_add_pp":
+        values = [v for v in values if v >= -cur_promo_pp]
+    if lever == "trade_margin_add_pp":
+        values = [v for v in values if v >= -cur_trade_pp]
+    return sorted(values, key=abs)
+
+
+def _check(goal, by, levers, ranges, max_volume_fall_pct, top):
+    if goal not in GOALS:
+        raise OptimiseError(f"goal must be one of: {', '.join(GOALS)}.")
+    if by not in BY:
+        raise OptimiseError(f"by must be one of: {', '.join(BY)}.")
+    if not levers or not all(l in LEVERS for l in levers):
+        raise OptimiseError(f"levers must name one or more of: {', '.join(LEVERS)}.")
+    bounds = {}
+    for lever in levers:
+        lo, hi = (ranges or {}).get(lever, DEFAULT_RANGES[lever])
+        try:
+            lo, hi = float(lo), float(hi)
+        except (TypeError, ValueError):
+            raise OptimiseError(f"The range for {lever} must be two numbers, low and high.") from None
+        if lo > hi:
+            raise OptimiseError(f"The range for {lever} has low above high.")
+        bounds[lever] = (lo, hi)
+    try:
+        fall = float(max_volume_fall_pct)
+    except (TypeError, ValueError):
+        raise OptimiseError("max_volume_fall_pct must be a number.") from None
+    if not 0 <= fall <= 50:
+        raise OptimiseError("max_volume_fall_pct must be between 0 and 50.")
+    try:
+        top = max(1, min(MAX_TOP, int(top)))
+    except (TypeError, ValueError):
+        raise OptimiseError("top must be a number.") from None
+    return bounds, fall, top
+
+
+def optimise(goal, by, levers, ranges=None, max_volume_fall_pct=0.0, need_gain_without_volume=True, scope=None, top=5,
+             allowed=None, max_seconds=DEFAULT_SECONDS):
+    """The best moves per group, ranked. Money is rupees per month, volume is litres plus kg per month (raw, unrounded)."""
+    bounds, fall, top = _check(goal, by, levers, ranges, max_volume_fall_pct, top)
+    sel = simulate.parse_scope(scope)
+    groups = {}
+    for i in simulate._visible(allowed):
+        row = data.ROWS[i]
+        if simulate.in_scope(row, sel):
+            groups.setdefault(row[by], []).append(i)
+    base_all = simulate.base_metrics()
+    deadline = time.monotonic() + max_seconds
+    started, complete, found = time.monotonic(), True, []
+
+    for key, idx in groups.items():
+        if time.monotonic() > deadline:
+            complete = False
+            break
+        rows = [data.ROWS[i] for i in idx]
+        base = [base_all[i] for i in idx]
+        units = sum(r["units"] for r in rows)
+        base_cm, base_net = sum(m["cm"] for m in base), sum(m["net"] for m in base)
+        base_vol = sum(m["litres"] + m["kg"] for m in base)
+        if not units or base_net <= 0:
+            continue
+        cur_promo = 100 * sum(r["units"] * r["promo_rate"] for r in rows) / units
+        cur_trade = 100 * sum(r["units"] * r["trade"] for r in rows) / units
+        grids = {l: _grid(l, bounds[l], cur_promo, cur_trade) for l in levers}
+        base_pct = base_cm / base_net
+        cache = {}
+
+        def evaluate(state):
+            sig = tuple(sorted(state.items()))
+            if sig in cache:
+                return cache[sig]
+            lv = Levers(**state)
+            cm = net = vol = num = 0.0
+            for r in rows:
+                m = calc_row(r, lv, True, fixed_volume=True)
+                cm += m["cm"]
+                net += m["net"]
+                vol += m["litres"] + m["kg"]
+                num += r["units"] * simulate.volume_multiplier(r, lv)
+            lo, hi = LIMITS["volume_change_pct"]
+            v = min(hi, max(lo, round(100 * (num / units - 1), 1)))        # rounded the way a lever is entered, so the simulator matches
+            k = max(0.0, 1 + v / 100)
+            out = {"state": dict(state), "volume": v, "cm_fixed": cm, "cm": cm * k, "net": net * k, "vol": vol * k}
+            out["cm_pct"] = out["cm"] / out["net"] if out["net"] > 0 else 0.0
+            ok = v >= -fall - 1e-9
+            if need_gain_without_volume:
+                ok = ok and cm >= base_cm - 1e-6
+            if goal == "cm_pct":
+                ok = ok and out["cm"] >= base_cm - 1e-6
+            out["ok"] = ok
+            out["score"] = (out["cm"] - base_cm) if goal == "cm" else (out["cm_pct"] - base_pct)
+            cache[sig] = out
+            return out
+
+        best = evaluate({l: 0.0 for l in levers})
+        min_gain = simulate.NEUTRAL_RUPEES if goal == "cm" else 1e-6
+        for _ in range(MAX_SWEEPS):
+            moved = False
+            for lever in levers:
+                pick = best
+                for v in grids[lever]:
+                    if v == best["state"][lever]:
+                        continue
+                    cand = evaluate({**best["state"], lever: v})
+                    if cand["ok"] and cand["score"] > pick["score"] + 1e-12:
+                        pick = cand
+                if pick is not best:
+                    best, moved = pick, True
+            if not moved:
+                break
+        if best["score"] < min_gain:
+            continue
+        lv = Levers(**best["state"], volume_change_pct=best["volume"])
+        be = simulate.breakeven(lv, simulate.parse_scope({}), rows=rows, base=base)
+        found.append({
+            "group_id": key, "group": data.LABEL[by].get(key, key), "score": best["score"],
+            "levers": {l: v for l, v in best["state"].items() if v},
+            "volume_change_pct": best["volume"],
+            "baseline": {"cm": base_cm, "net": base_net, "cm_pct": base_pct, "vol": base_vol},
+            "scenario": {"cm": best["cm"], "net": best["net"], "cm_pct": best["cm_pct"], "vol": best["vol"]},
+            "pays_without_volume": best["cm_fixed"] >= base_cm - 1e-6,
+            "at_range_limit": [l for l, v in best["state"].items() if v and (v == min(grids[l]) or v == max(grids[l]))],
+            "breakeven": {"status": be["status"], "extra_volume_needed_pct": None if be["required"] is None else 100 * be["required"]},
+            "current_promo_pct": cur_promo, "current_trade_margin_pct": cur_trade,
+        })
+
+    found.sort(key=lambda m: -m["score"])
+    moves = found[:top]
+    adjust = {}
+    for m in moves:
+        a = dict(m["levers"])
+        if m["volume_change_pct"]:
+            a["volume_change_pct"] = m["volume_change_pct"]
+        adjust.setdefault(by, {})[str(m["group_id"])] = a
+    return {"goal": goal, "by": by, "levers_allowed": list(levers), "ranges": {l: list(bounds[l]) for l in levers},
+            "max_volume_fall_pct": fall, "need_gain_without_volume": need_gain_without_volume,
+            "groups_considered": len(groups), "groups_with_a_move": len(found), "moves": moves, "adjust": adjust,
+            "complete": complete, "seconds": round(time.monotonic() - started, 1), "method": METHOD}
