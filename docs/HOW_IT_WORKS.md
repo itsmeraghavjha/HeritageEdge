@@ -236,3 +236,32 @@ The P&L has a "Columns" menu above the table: tick the columns to see, "Show all
 ## Sorting the P&L
 
 Click a column heading to sort by it: biggest first, again for smallest first, a third time to return to the original order (the first heading sorts by name, A to Z first). The sort orders the rows within each level, so chains are ordered among themselves and the states inside each chain among themselves; the Total row stays on top. It uses the figure on screen, so in Scenario mode it sorts by the scenario and in Change mode by the change. It affects only the screen (the Excel export keeps its own order) and resets when the page is reloaded.
+
+
+## The assistant (Amazon Bedrock)
+
+The Assistant screen is a chat that answers questions about the P&L and proposes scenarios. It is off until `BEDROCK_MODEL_ID` is
+set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go to Bedrock.
+
+**The model does not do the maths and never sees the dataset.** It is given five tools that call the engine: `list_options`
+(names of chains, states, categories and so on), `get_pnl` (baseline P&L by up to three dimensions, sorted and cut to the top
+groups), `run_scenario` (levers, scope and per-chain/category/SKU/state adjustments through `simulate.simulate`: baseline against
+scenario, contribution bridge, break-even), `list_saved_scenarios` and `explain_saved_scenario` (`scenarios.summary`). Results are
+aggregated groups in rupees lakh, litres per day and percentages, so every figure in an answer comes from the same code as the screens.
+
+**Who may see what.** Every tool runs on the signed-in person's allowed rows. Names it can look up are only those in those rows, so a
+KAM cannot learn a chain outside their accounts, and for a KAM everything below contribution is left out (and stripped again with
+`strip_below_cm` as a safety net). Levers are clamped to the same `LIMITS` as the sliders and any clamping is reported to the model.
+
+**Nothing is saved by the assistant.** A scenario it runs is handed back as levers and scope; the "Open in the simulator" button puts
+them in the tab's working state (`sessionStorage`) for the person to review, change and save. The volume change in a scenario is an
+assumption: the answer says which was used, and break-even (the extra volume needed to hold today's contribution) does not depend on one.
+
+**Privacy and cost.** Questions and answers are not stored or logged. The database keeps only a per-person, per-day count of questions
+and tokens (`assistant_usage`) for the daily limit (`ASSISTANT_DAILY_LIMIT`, default 100), and the activity log records an
+"Asked the assistant" event with no content. Questions are limited to 1,500 characters and ten earlier messages are sent for context.
+A Bedrock guardrail (prompt attacks, denied topics, sensitive information, grounding) is attached to every call when
+`BEDROCK_GUARDRAIL_ID` is set; a blocked question shows the guardrail's message. AWS error text is never shown to people.
+
+**Voice.** The page uses the browser's own speech recognition (microphone button) and speech synthesis (read answers aloud); nothing
+extra is installed and no audio goes to the server.

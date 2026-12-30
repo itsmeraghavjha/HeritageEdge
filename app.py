@@ -8,7 +8,8 @@ from functools import wraps
 from flask import (Flask, g, jsonify, redirect, render_template, request, send_file, session, url_for)
 
 from engine import env  # noqa: F401  (loads .env before anything reads settings)
-from engine import access, activity, data, datastore, export, mailer, network, prepare, scenario_sheet, scenarios, simulate, sql_source, users
+from engine import (access, activity, assistant, bedrock, data, datastore, export, mailer, network, prepare, scenario_sheet, scenarios,
+                    simulate, sql_source, users)
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 2 * 1024 ** 3          # the MIS workbook can be large
@@ -81,7 +82,7 @@ def require_login():
 
 _seen = {}
 SCREEN_OF = {"simulator_page": "simulator", "scenarios_page": "scenarios", "pnl_page": "pnl", "data_page": "data", "admin_users": "users",
-             "admin_activity": "activity"}
+             "admin_activity": "activity", "assistant_page": "assistant"}
 
 
 def log(action, detail="", user=None, email=None):
@@ -480,7 +481,7 @@ def no_store(response):
 @app.context_processor
 def inject_globals():
     return {"periods": data.periods(), "period_key": data.current().key,
-            "data_status": data.status(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
+            "data_status": data.status(), "assistant_on": bedrock.enabled(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
             "csrf_token": csrf_token, "role_names": users.ROLE_NAMES, "limited": access.limited(g.get("user")),
             "network_svg": lambda: network.svg(network.labels(), url_for("static", filename="img/heritage-logo.png"))}
 
@@ -518,6 +519,31 @@ def simulator_page():
 @app.get("/scenarios")
 def scenarios_page():
     return render_template("scenarios.html", active="scenarios")
+
+
+@app.get("/assistant")
+def assistant_page():
+    """The chat. Off until a Bedrock model is named in the settings; the page then says how to switch it on."""
+    allowed, limited = visible()
+    return _no_accounts("assistant") or render_template("assistant.html", active="assistant", ready=bedrock.enabled(),
+                                                        usage=assistant.usage_today(g.get("user")), limited=limited)
+
+
+@app.post("/api/assistant")
+def api_assistant():
+    """One question for the assistant. Runs every tool on the rows this person may see. What was asked or answered is never
+    stored or logged: the activity log only notes that the assistant was used."""
+    body = request.get_json(silent=True) or {}
+    allowed, limited = visible()
+    try:
+        out = assistant.answer(body.get("message"), body.get("history"), g.get("user"), allowed, limited)
+    except assistant.AssistantError as exc:
+        return jsonify(error=str(exc)), 429 if "limit" in str(exc) else 400
+    except bedrock.BedrockError as exc:
+        return jsonify(error=str(exc)), 502
+    log("assistant", "asked")
+    out["usage"] = assistant.usage_today(g.get("user"))
+    return jsonify(out)
 
 
 @app.get("/pnl")

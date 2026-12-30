@@ -1000,3 +1000,25 @@ html.side-collapsed .acct-btn { width: 36px; padding: 0; }
 .pnl .sortbtn:hover { color: var(--ink); text-decoration: underline; }
 .pnl .sortbtn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; border-radius: 3px; }
 .pnl .sortmark { font-size: 9px; color: var(--green); min-width: 8px; }
+
+/* Assistant chat */
+.chat { display: flex; flex-direction: column; gap: 12px; max-width: 860px; }
+.chat-log { min-height: 320px; max-height: 60vh; overflow-y: auto; padding: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); display: flex; flex-direction: column; gap: 12px; }
+.chat-empty { color: var(--muted); }
+.chat-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.chat .chip { border: 1px solid var(--line); background: var(--green-tint); color: var(--pasture); border-radius: 999px; padding: 6px 12px; font: inherit; cursor: pointer; }
+.chat .chip:hover { border-color: var(--green); }
+.chat-msg { max-width: 85%; padding: 10px 14px; border-radius: var(--radius); line-height: 1.5; overflow-wrap: anywhere; }
+.chat-me { align-self: flex-end; background: var(--pasture); color: #fff; }
+.chat-bot { align-self: flex-start; background: var(--paper); border: 1px solid var(--line-soft); }
+.chat-error { align-self: flex-start; background: var(--red-tint); color: var(--red); }
+.chat-wait::after { content: ""; display: inline-block; width: 1.2em; text-align: left; animation: chat-dots 1.2s steps(4, end) infinite; }
+@keyframes chat-dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+.chat-open-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); line-height: 2.2; }
+.chat-delta { margin-left: 8px; color: var(--muted); font-size: 13px; }
+.chat-form .text { width: 100%; resize: vertical; }
+.chat-tools { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.chat-aloud { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
+.chat-left { margin-left: auto; color: var(--muted); font-size: 13px; }
+.chat-foot { color: var(--muted); font-size: 13px; margin: 0; }
+@media (prefers-reduced-motion: reduce) { .chat-wait::after { animation: none; content: "..."; } }
