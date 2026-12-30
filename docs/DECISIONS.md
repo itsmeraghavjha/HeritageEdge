@@ -59,5 +59,4 @@ Why things are the way they are. Add to this file when you change direction, so 
 Raghav decided that nothing about volume may be assumed. `engine/optimise.py` therefore does not use `config/assumptions.csv`;
 the person tells the assistant how much volume changes for each lever that may move, and the tool refuses to run without it.
 The answer says the result is only as good as that figure. Still open: a way to measure real responses from past price and promo
-changes so people have a better figure to give, and whether the response should differ by category or chain (today one response
-applies to every group). Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.
+changes so people have a better figure to give, and whether the response should also differ by chain (it can differ by product category). Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.

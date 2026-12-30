@@ -376,3 +376,28 @@ def test_the_volume_response_is_never_assumed_not_even_when_the_person_says_you_
                                                                     "volume_response": {"price_change_pct": 0}})[0])
     assert ok["rules"]["volume_response_given_by_the_person_pct_per_unit"] == {"price_change_pct": 0.0} and ok["moves"]
     assert all(m["volume_change_from_the_persons_response_pct"] == 0 for m in ok["moves"])
+
+
+def test_a_response_by_category_uses_names_reads_back_with_names_and_matches_the_simulator(world):
+    ctx = ctx_for("ceo@example.com")
+    cats = sorted(assistant._values(ctx, "family").values())
+    resp = {**RESP, "price_change_pct": {cats[0]: -4.0, "all_other": -0.5}}
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct", "promo_add_pp"],
+                                                                     "volume_response": resp, "max_volume_fall_pct": 3})[0])
+    assert out["rules"]["volume_response_given_by_the_person_pct_per_unit"]["price_change_pct"] == {cats[0]: -4.0, "all other categories": -0.5}
+    assert out["moves"] and any(m["volume_differs_by_category_within_this_group"] for m in out["moves"])
+    assert any("differs by category" in n for n in out["notes"])
+    p = ctx.proposals[0]
+    res = simulate.simulate({"adjust": p["adjust"]}, p["scope"], None)
+    assert out["all_moves_together"]["change"]["cm"] == round((res["sim"]["cm"] - res["base"]["cm"]) / 1e5, 2) == p["cm_change"]
+
+
+def test_a_missing_or_misspelt_category_in_the_response_comes_back_as_an_error_to_fix(world):
+    ctx = ctx_for("ceo@example.com")
+    base = {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 2}
+    cats = sorted(assistant._values(ctx, "family").values())
+    err = json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, "volume_response": {"price_change_pct": {cats[0]: -1.0}}})[0])["error"]
+    assert cats[1] in err and "all_other" in err
+    typo = json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, "volume_response": {"price_change_pct": {cats[0][:-1] + "x": -1.0}}})[0])["error"]
+    assert cats[0] in typo                                                              # it suggests the real name
+    assert "error" in json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, "volume_response": "-1"})[0])

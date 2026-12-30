@@ -70,15 +70,21 @@ def _check(goal, by, levers, ranges, volume_response, max_volume_fall_pct, top):
         bounds[lever] = (lo, hi)
     response = {}
     for lever in levers:
-        if not isinstance(volume_response, dict) or volume_response.get(lever) is None:
+        raw = volume_response.get(lever) if isinstance(volume_response, dict) else None
+        if raw is None:
             raise OptimiseError(f"volume_response needs a number for {lever}: the % volume change for +1 "
                                 f"({'% of price' if lever == 'price_change_pct' else 'point'}). 0 means volume does not move. Ask the person.")
-        try:
-            response[lever] = float(volume_response[lever])
-        except (TypeError, ValueError):
-            raise OptimiseError(f"volume_response for {lever} must be a number.") from None
-        if abs(response[lever]) > MAX_RESPONSE:
-            raise OptimiseError(f"volume_response for {lever} is outside -{MAX_RESPONSE:g} to {MAX_RESPONSE:g}. Check it with the person.")
+        table = {}
+        for key, value in (raw if isinstance(raw, dict) else {"*": raw}).items():
+            try:
+                table[str(key)] = float(value)
+            except (TypeError, ValueError):
+                raise OptimiseError(f"volume_response for {lever} must be numbers.") from None
+            if abs(table[str(key)]) > MAX_RESPONSE:
+                raise OptimiseError(f"volume_response for {lever} is outside -{MAX_RESPONSE:g} to {MAX_RESPONSE:g}. Check it with the person.")
+        if not table:
+            raise OptimiseError(f"volume_response for {lever} is empty. Ask the person.")
+        response[lever] = table
     try:
         fall = float(max_volume_fall_pct)
     except (TypeError, ValueError):
@@ -95,7 +101,9 @@ def _check(goal, by, levers, ranges, volume_response, max_volume_fall_pct, top):
 def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct=0.0, need_gain_without_volume=True, scope=None,
              top=5, allowed=None, max_seconds=DEFAULT_SECONDS):
     """The best moves per group, ranked. Money is rupees per month, volume is litres plus kg per month (raw, unrounded).
-    `volume_response` is {lever: % volume change for +1 of that lever}, given by the person for every lever in `levers`."""
+    `volume_response` is {lever: % volume change for +1 of that lever}, given by the person for every lever in `levers`. A lever's
+    value is one number for everything, or {category id: number, "*": number for every other category}. Every category in the rows
+    searched must be covered, or it refuses."""
     bounds, response, fall, top = _check(goal, by, levers, ranges, volume_response, max_volume_fall_pct, top)
     sel = simulate.parse_scope(scope)
     groups = {}
@@ -103,6 +111,13 @@ def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct
         row = data.ROWS[i]
         if simulate.in_scope(row, sel):
             groups.setdefault(row[by], []).append(i)
+    families = sorted({str(data.ROWS[i]["family"]) for idx in groups.values() for i in idx})
+    lacking = {l: [data.LABEL["family"].get(f, f) for f in families if f not in response[l] and "*" not in response[l]] for l in levers}
+    lacking = {l: names for l, names in lacking.items() if names}
+    if lacking:
+        raise OptimiseError("volume_response does not cover every product category in these rows. Ask the person for a number, or one for "
+                            "'all_other', for: " + "; ".join(f"{l}: {', '.join(names[:8])}{' and more' if len(names) > 8 else ''}" for l, names in lacking.items()))
+    coef = {f: tuple(response[l].get(f, response[l].get("*")) for l in levers) for f in families}
     base_all = simulate.base_metrics()
     deadline = time.monotonic() + max_seconds
     started, complete, found = time.monotonic(), True, []
@@ -122,6 +137,8 @@ def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct
         cur_trade = 100 * sum(r["units"] * r["trade"] for r in rows) / units
         grids = {l: _grid(l, bounds[l], cur_promo, cur_trade) for l in levers}
         base_pct = base_cm / base_net
+        row_coef = [coef[str(r["family"])] for r in rows]
+        lo, hi = LIMITS["volume_change_pct"]
         cache = {}
 
         def evaluate(state):
@@ -129,20 +146,24 @@ def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct
             if sig in cache:
                 return cache[sig]
             lv = Levers(**state)
-            cm = net = vol = 0.0
-            for r in rows:
+            cm_fixed = cm = net = vol = vol_fixed = 0.0
+            vs = []
+            for r, co in zip(rows, row_coef):
                 m = calc_row(r, lv, True, fixed_volume=True)
-                cm += m["cm"]
-                net += m["net"]
-                vol += m["litres"] + m["kg"]
-            lo, hi = LIMITS["volume_change_pct"]
-            v = min(hi, max(lo, round(sum(response[l] * state[l] for l in state), 1)))   # the person's response, rounded as a lever is entered, so the simulator matches
-            k = max(0.0, 1 + v / 100)
-            out = {"state": dict(state), "volume": v, "cm_fixed": cm, "cm": cm * k, "net": net * k, "vol": vol * k}
+                v = min(hi, max(lo, round(sum(c * state[l] for c, l in zip(co, levers)), 1)))   # the person's response, rounded as a lever is entered, so the simulator matches
+                k = max(0.0, 1 + v / 100)
+                vs.append(v)
+                cm_fixed += m["cm"]
+                cm += m["cm"] * k
+                net += m["net"] * k
+                vol += (m["litres"] + m["kg"]) * k
+                vol_fixed += m["litres"] + m["kg"]
+            v = round(100 * (vol / vol_fixed - 1), 1) if vol_fixed else 0.0                    # the group's volume change, litres weighted
+            out = {"state": dict(state), "volume": v, "row_volumes": vs, "cm_fixed": cm_fixed, "cm": cm, "net": net, "vol": vol}
             out["cm_pct"] = out["cm"] / out["net"] if out["net"] > 0 else 0.0
             ok = v >= -fall - 1e-9
             if need_gain_without_volume:
-                ok = ok and cm >= base_cm - 1e-6
+                ok = ok and cm_fixed >= base_cm - 1e-6
             if goal == "cm_pct":
                 ok = ok and out["cm"] >= base_cm - 1e-6
             out["ok"] = ok
@@ -168,12 +189,18 @@ def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct
                 break
         if best["score"] < min_gain:
             continue
-        lv = Levers(**best["state"], volume_change_pct=best["volume"])
-        be = simulate.breakeven(lv, simulate.parse_scope({}), rows=rows, base=base)
+        vs = best["row_volumes"]
+        uniform = len(set(vs)) == 1
+        if uniform:
+            be = simulate.breakeven(Levers(**best["state"], volume_change_pct=vs[0]), simulate.parse_scope({}), rows=rows, base=base)
+        else:
+            per_row = {"row": {str(r["rowkey"]): {"volume_change_pct": v} for r, v in zip(rows, vs) if v}}
+            be = simulate.breakeven(Levers(**best["state"]), simulate.parse_scope({}), rows=rows, base=base, adjust=per_row)
         found.append({
             "group_id": key, "group": data.LABEL[by].get(key, key), "score": best["score"],
             "levers": {l: v for l, v in best["state"].items() if v},
-            "volume_change_pct": best["volume"],
+            "volume_change_pct": best["volume"], "row_volumes": {str(r["rowkey"]): v for r, v in zip(rows, vs) if v} if not uniform else None,
+            "uniform_volume_pct": vs[0] if uniform else None,
             "baseline": {"cm": base_cm, "net": base_net, "cm_pct": base_pct, "vol": base_vol},
             "scenario": {"cm": best["cm"], "net": best["net"], "cm_pct": best["cm_pct"], "vol": best["vol"]},
             "pays_without_volume": best["cm_fixed"] >= base_cm - 1e-6,
@@ -187,11 +214,15 @@ def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct
     adjust = {}
     for m in moves:
         a = dict(m["levers"])
-        if m["volume_change_pct"]:
-            a["volume_change_pct"] = m["volume_change_pct"]
-        adjust.setdefault(by, {})[str(m["group_id"])] = a
+        if m["row_volumes"] is None:                      # every row in the group moves alike: one volume for the group
+            if m["uniform_volume_pct"]:
+                a["volume_change_pct"] = m["uniform_volume_pct"]
+        else:                                             # categories differ: each row carries its own volume, the group carries the rest
+            adjust.setdefault("row", {}).update({k: {"volume_change_pct": v} for k, v in m["row_volumes"].items()})
+        if a:
+            adjust.setdefault(by, {})[str(m["group_id"])] = a
     return {"goal": goal, "by": by, "levers_allowed": list(levers), "ranges": {l: list(bounds[l]) for l in levers},
-            "volume_response": response,
+            "volume_response": {l: dict(t) for l, t in response.items()},
             "max_volume_fall_pct": fall, "need_gain_without_volume": need_gain_without_volume,
             "groups_considered": len(groups), "groups_with_a_move": len(found), "moves": moves, "adjust": adjust,
             "complete": complete, "seconds": round(time.monotonic() - started, 1), "method": METHOD}

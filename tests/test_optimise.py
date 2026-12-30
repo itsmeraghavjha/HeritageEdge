@@ -101,7 +101,7 @@ def test_the_time_limit_stops_the_search_and_says_so():
 
 def test_volume_is_only_what_the_persons_response_gives_and_the_elasticity_file_is_not_used(monkeypatch):
     out = run(max_volume_fall_pct=5)
-    assert out["moves"] and out["volume_response"] == RESPONSE
+    assert out["moves"] and out["volume_response"] == {l: {"*": v} for l, v in RESPONSE.items()}
     for m in out["moves"]:
         assert m["volume_change_pct"] == round(sum(RESPONSE[l] * v for l, v in m["levers"].items()), 1)
     for row in data.ROWS:                                       # change every elasticity: nothing may change
@@ -124,3 +124,46 @@ def test_a_different_response_gives_different_moves_and_none_at_all_means_volume
     assert top(mild) > top(steep)                               # the milder the volume loss, the more price it can take
     flat = run(volume_response={l: 0.0 for l in optimise.LEVERS}, max_volume_fall_pct=0)
     assert flat["moves"] and all(m["volume_change_pct"] == 0 for m in flat["moves"])
+
+
+# ---------- a response that differs by product category ----------
+CATEGORIES = sorted({str(r["family"]) for r in data.ROWS})
+
+
+def by_category(price_for_first, other):
+    return {**RESPONSE, "price_change_pct": {CATEGORIES[0]: price_for_first, "*": other}}
+
+
+def test_the_same_response_for_every_category_gives_exactly_the_plain_result():
+    plain = run(max_volume_fall_pct=3)
+    spelled = run(volume_response={**RESPONSE, "price_change_pct": {c: -1.0 for c in CATEGORIES}}, max_volume_fall_pct=3)
+    assert [(m["group_id"], m["levers"], m["score"], m["volume_change_pct"]) for m in plain["moves"]] == \
+           [(m["group_id"], m["levers"], m["score"], m["volume_change_pct"]) for m in spelled["moves"]]
+
+
+def test_every_category_searched_needs_a_number_or_an_all_other():
+    with pytest.raises(optimise.OptimiseError) as err:
+        run(volume_response={**RESPONSE, "price_change_pct": {CATEGORIES[0]: -2.0}})
+    assert CATEGORIES[1] in str(err.value) and "all_other" in str(err.value)
+    run(volume_response=by_category(-2.0, -1.0))                                          # the catch-all covers the rest
+    run(volume_response={**RESPONSE, "price_change_pct": {c: -1.0 for c in CATEGORIES}})  # or name them all
+    only = [i for i, r in enumerate(data.ROWS) if str(r["family"]) == CATEGORIES[0]]       # categories not in the rows need no number
+    run(volume_response={**RESPONSE, "price_change_pct": {CATEGORIES[0]: -2.0}}, allowed=only)
+
+
+def test_a_category_that_loses_more_volume_changes_the_moves_and_still_matches_the_simulator():
+    plain, mixed = run(max_volume_fall_pct=2), run(volume_response=by_category(-6.0, -0.5), max_volume_fall_pct=2)
+    assert [m["levers"] for m in plain["moves"]] != [m["levers"] for m in mixed["moves"]] or [m["score"] for m in plain["moves"]] != [m["score"] for m in mixed["moves"]]
+    assert mixed["moves"] and any(m["uniform_volume_pct"] is None for m in mixed["moves"])
+    assert "row" in mixed["adjust"]                                        # each row carries its own volume
+    res = sim.simulate({"adjust": mixed["adjust"]}, {})
+    assert math.isclose(res["sim"]["cm"] - res["base"]["cm"], sum(m["score"] for m in mixed["moves"]), rel_tol=1e-9)
+    for m in mixed["moves"]:
+        assert m["volume_change_pct"] >= -2 - 1e-9                           # the group's rule still holds
+
+
+def test_looking_by_category_gives_one_volume_per_group_so_the_adjustment_stays_compact():
+    out = run(by="family", volume_response=by_category(-3.0, -1.0), max_volume_fall_pct=5)
+    assert out["moves"] and all(m["uniform_volume_pct"] is not None for m in out["moves"]) and "row" not in out["adjust"]
+    res = sim.simulate({"adjust": out["adjust"]}, {})
+    assert math.isclose(res["sim"]["cm"] - res["base"]["cm"], sum(m["score"] for m in out["moves"]), rel_tol=1e-9)

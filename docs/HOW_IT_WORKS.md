@@ -272,6 +272,10 @@ equal `simulate.simulate` for the same per-group adjustments (tested), so a sugg
 -1.2 means volume falls 1.2 % for each 1 % price rise; promo +0.8 means +0.8 % volume for each extra point of promo). The tool
 refuses to run until it has one for every such lever, even when the person told the assistant to "decide" the rest. The same response
 is applied to every group and added up lever by lever, and the elasticity file (`config/assumptions.csv`) is not used at all.
+The response can also differ by product category: a lever then takes `{category: number, "all_other": number}`, and every category in
+the rows searched must be covered or the tool refuses and names the ones missing. When the response differs inside a group (a chain
+that sells cheese and milk), each row carries its own volume, so the suggestion opens in the simulator as per-row adjustments
+("rows adjusted on their own") and still matches it exactly (tested); the group's volume rule is checked on its litres in total.
 So the result is only as good as the figure the person gave, and the answer says whose figure it is. A response of 0 means volume
 does not move, and then the search simply pushes every lever to the end of its range, which is why the response matters.
 
