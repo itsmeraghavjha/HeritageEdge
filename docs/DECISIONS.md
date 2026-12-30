@@ -54,10 +54,10 @@ Why things are the way they are. Add to this file when you change direction, so 
 - **Assistant: may figures go to AWS?** Each assistant question sends the question and the aggregated figures a tool returned (chains, states, categories; never single rows) to Amazon Bedrock. Run it on the sample data only until IT and security approve this, decide whether Bedrock invocation logging may be on (it would store figures), and choose the model after comparing a few on a set of real-style questions (tool-calling accuracy and cost). The setup is in `BEDROCK_SETUP.md`; it was built against a stand-in and is not yet tried on a real AWS account.
 - **Assistant: volume response.** A scenario the assistant runs uses a volume change that is an assumption. The next step for better suggestions is to learn volume response from past promos by chain, then add an optimiser in the engine (search over levers under limits such as minimum volume and MC %) with the assistant as its front end.
 
-## Open: how far to trust the optimiser's volume response
+## Decided: the optimiser never assumes volume
 
-`engine/optimise.py` assumes volume responds the way `config/assumptions.csv` says (elasticities by product family, a promo boost
-and shelf-push constants). Those are assumptions, not measured from our sales, so the moves it ranks are only as good as they are.
-Before the team acts on a suggestion: (1) check the elasticities against what actually happened after past price and promo
-changes, (2) keep "only moves that pay without extra volume" on, and (3) treat any move at the edge of its allowed range as set by
-the range. Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.
+Raghav decided that nothing about volume may be assumed. `engine/optimise.py` therefore does not use `config/assumptions.csv`;
+the person tells the assistant how much volume changes for each lever that may move, and the tool refuses to run without it.
+The answer says the result is only as good as that figure. Still open: a way to measure real responses from past price and promo
+changes so people have a better figure to give, and whether the response should differ by category or chain (today one response
+applies to every group). Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.

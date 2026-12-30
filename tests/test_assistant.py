@@ -303,6 +303,9 @@ def test_charts_reach_the_browser_with_the_answer(world, on):
 
 
 # ---------- finding opportunities ----------
+RESP = {"price_change_pct": -1.0, "promo_add_pp": 1.0, "trade_margin_add_pp": 0.5, "rebate_add_pp": 0.3}
+
+
 def test_the_search_will_not_start_until_the_persons_rules_are_known(world):
     ctx = ctx_for("ceo@example.com")
     err = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm"})[0])["error"]
@@ -312,7 +315,7 @@ def test_the_search_will_not_start_until_the_persons_rules_are_known(world):
 
 def test_when_the_person_says_you_decide_the_defaults_are_used_and_reported(world):
     ctx = ctx_for("ceo@example.com")
-    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 2})[0])
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 2, "volume_response": RESP})[0])
     assert out["defaults_used_because_person_said_you_decide"]["goal"] == "cm" and out["rules"]["volume_may_fall_pct"] == 2
     assert out["moves"] and all("lpd" in m["baseline"] for m in out["moves"])
 
@@ -320,7 +323,7 @@ def test_when_the_person_says_you_decide_the_defaults_are_used_and_reported(worl
 def test_the_moves_reported_are_the_engines_and_open_in_the_simulator_as_one_button(world):
     ctx = ctx_for("ceo@example.com")
     out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct", "promo_add_pp"],
-                                                                     "max_volume_fall_pct": 3})[0])
+                                                                     "volume_response": RESP, "max_volume_fall_pct": 3})[0])
     p = ctx.proposals[0]
     res = simulate.simulate({"adjust": p["adjust"]}, p["scope"], None)
     assert out["all_moves_together"]["change"]["cm"] == round((res["sim"]["cm"] - res["base"]["cm"]) / 1e5, 2) == p["cm_change"]
@@ -330,25 +333,25 @@ def test_the_moves_reported_are_the_engines_and_open_in_the_simulator_as_one_but
 
 def test_finding_nothing_is_reported_plainly(world):
     ctx = ctx_for("ceo@example.com")
-    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["promo_add_pp"], "max_volume_fall_pct": 0})[0])
+    out = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["promo_add_pp"], "volume_response": RESP, "max_volume_fall_pct": 0})[0])
     assert out["moves"] == [] and any("No move met the rules" in n for n in out["notes"]) and ctx.proposals == []
 
 
 def test_a_kam_searches_only_their_own_chains_and_sees_nothing_below_contribution(world):
     kam, lead = ctx_for("asha@example.com"), ctx_for("ceo@example.com")
-    out = json.loads(assistant.run_tool(kam, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 5})[0])
+    out = json.loads(assistant.run_tool(kam, "find_opportunities", {"person_said_you_decide": True, "max_volume_fall_pct": 5, "volume_response": RESP})[0])
     assert {m["group"] for m in out["moves"]} <= set(assistant._values(kam, "chain").values())
     flat = json.dumps(out)
     assert '"nm"' not in flat and '"nm_pct"' not in flat
     other = next(iter(set(assistant._values(lead, "chain").values()) - set(assistant._values(kam, "chain").values())))
     assert "error" in json.loads(assistant.run_tool(kam, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct"],
-                                                                                "max_volume_fall_pct": 3, "scope": {"chain": [other]}})[0])
+                                                                                "volume_response": RESP, "max_volume_fall_pct": 3, "scope": {"chain": [other]}})[0])
 
 
 def test_bad_rules_come_back_as_errors_the_model_can_fix(world):
     ctx = ctx_for("ceo@example.com")
-    base = {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 2}
-    for bad in ({"goal": "profit"}, {"by": "colour"}, {"levers": ["magic"]}, {"max_volume_fall_pct": 99}, {"ranges": "wide"}, {"ranges": {"price_change_pct": [3, -3]}}):
+    base = {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "volume_response": RESP, "max_volume_fall_pct": 2}
+    for bad in ({"goal": "profit"}, {"by": "colour"}, {"levers": ["magic"]}, {"max_volume_fall_pct": 99}, {"ranges": "wide"}, {"ranges": {"price_change_pct": [3, -3]}}, {"volume_response": {"price_change_pct": 99}}):
         assert "error" in json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, **bad})[0]), bad
 
 
@@ -359,3 +362,17 @@ def test_the_instructions_make_the_model_ask_for_the_rules_before_searching(worl
     system = fake.calls[0]["system"][0]["text"]
     assert "find_opportunities" in system and "Do not choose them for the person" in system and "stepwise, not exhaustive" in system
     assert "find_opportunities" in [t["toolSpec"]["name"] for t in fake.calls[0]["toolConfig"]["tools"]]
+
+
+def test_the_volume_response_is_never_assumed_not_even_when_the_person_says_you_decide(world):
+    ctx = ctx_for("ceo@example.com")
+    for args in ({"person_said_you_decide": True, "max_volume_fall_pct": 2},
+                 {"person_said_you_decide": True, "max_volume_fall_pct": 2, "volume_response": {"price_change_pct": -1.0}},
+                 {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 2}):
+        err = json.loads(assistant.run_tool(ctx, "find_opportunities", args)[0])["error"]
+        assert "Do not assume how volume responds" in err, args
+    assert ctx.proposals == []
+    ok = json.loads(assistant.run_tool(ctx, "find_opportunities", {"goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 2,
+                                                                    "volume_response": {"price_change_pct": 0}})[0])
+    assert ok["rules"]["volume_response_given_by_the_person_pct_per_unit"] == {"price_change_pct": 0.0} and ok["moves"]
+    assert all(m["volume_change_from_the_persons_response_pct"] == 0 for m in ok["moves"])

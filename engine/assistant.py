@@ -402,12 +402,18 @@ def tool_find_opportunities(ctx, args):
     goal, by = args.get("goal") or DEFAULTS["goal"], args.get("by") or DEFAULTS["by"]
     levers = args.get("levers") or DEFAULTS["levers"]
     fall = DEFAULTS["max_volume_fall_pct"] if "max_volume_fall_pct" in missing else args.get("max_volume_fall_pct")
+    response = args.get("volume_response")
+    lacking = [l for l in levers if l in optimise.LEVERS and not (isinstance(response, dict) and response.get(l) is not None)]
+    if lacking:                                          # never defaulted, not even when the person said you decide
+        raise ToolError("Do not assume how volume responds. Ask the person, then call again with volume_response: for each of "
+                        + ", ".join(lacking) + " how many % does volume change for +1 (price: +1% of price; the others: +1 point)? "
+                        "For example price -1.2 means volume falls 1.2% for each 1% price rise. 0 means volume does not move.")
     ranges = args.get("ranges") or {}
     if not isinstance(ranges, dict):
         raise ToolError("ranges must be an object like {\"price_change_pct\": [-2, 2]}.")
     scope = _selection(ctx, args.get("scope"))
     try:
-        res = optimise.optimise(goal, by, levers, ranges, fall, args.get("need_gain_without_volume") is not False, scope,
+        res = optimise.optimise(goal, by, levers, response, ranges, fall, args.get("need_gain_without_volume") is not False, scope,
                                 args.get("top") or 5, ctx.allowed)
     except optimise.OptimiseError as exc:
         raise ToolError(str(exc)) from None
@@ -416,7 +422,7 @@ def tool_find_opportunities(ctx, args):
         out = {"cm": _lakh(m["cm"]), "cm_pct": _pct(m["cm_pct"]), "net": _lakh(m["net"]), "lpd": round(m["vol"] / ctx.days)}
         return out
     moves = [{"group": m["group"], "move": [PLAIN[k].format(v) for k, v in m["levers"].items()],
-              "volume_change_assumed_pct": m["volume_change_pct"], "baseline": side(m["baseline"]), "scenario": side(m["scenario"]),
+              "volume_change_from_the_persons_response_pct": m["volume_change_pct"], "baseline": side(m["baseline"]), "scenario": side(m["scenario"]),
               "contribution_change": _lakh(m["scenario"]["cm"] - m["baseline"]["cm"]),
               "contribution_pct_change_points": round(100 * (m["scenario"]["cm_pct"] - m["baseline"]["cm_pct"]), 2),
               "pays_without_any_volume_change": m["pays_without_volume"],
@@ -427,10 +433,11 @@ def tool_find_opportunities(ctx, args):
     result = {"goal": "maximise contribution" if goal == "cm" else "maximise contribution percentage",
               "looked_at": f"{res['groups_considered']} groups by {by}", "groups_with_a_move": res["groups_with_a_move"],
               "rules": {"levers_allowed": res["levers_allowed"], "ranges": res["ranges"], "volume_may_fall_pct": res["max_volume_fall_pct"],
+                        "volume_response_given_by_the_person_pct_per_unit": res["volume_response"],
                         "only_moves_that_pay_without_extra_volume": res["need_gain_without_volume"]},
               "defaults_used_because_person_said_you_decide": used, "moves": moves, "method": res["method"],
               "search_finished": res["complete"], "units": UNITS}
-    notes = ["Volume change is the elasticity model's assumption, not a forecast. 'pays_without_any_volume_change' needs no assumption.",
+    notes = ["Volume change is only what the person's own response gives, applied to every group; it is not a forecast. 'pays_without_any_volume_change' needs no volume assumption.",
              "Each move is judged on its own group; the moves add up."]
     if not moves:
         notes.append("No move met the rules. Tell the person plainly, and offer to allow some volume fall or widen the ranges; do not suggest anything else.")
@@ -442,7 +449,9 @@ def tool_find_opportunities(ctx, args):
     if res["adjust"]:                                    # the engine's own total for the moves taken together
         out = simulate.simulate({"adjust": res["adjust"]}, scope, ctx.allowed)
         base, sim = _metrics(out["base"], ctx), _metrics(out["sim"], ctx)
-        result["all_moves_together"] = {"baseline": base, "scenario": sim, "change": {k: round(sim[k] - base[k], 2) for k in sim}}
+        change = {k: round(sim[k] - base[k], 2) for k in sim}
+        change["cm"] = _lakh(out["sim"]["cm"] - out["base"]["cm"])      # from the raw figures, so it matches the simulator to the last digit
+        result["all_moves_together"] = {"baseline": base, "scenario": sim, "change": change}
         if len(ctx.proposals) < MAX_PROPOSALS:
             ctx.proposals.append({"label": f"Top {len(moves)} moves by {by}", "levers": {k: 0 for k in LEVER_KEYS}, "scope": scope, "adjust": res["adjust"],
                                   "cm_change": result["all_moves_together"]["change"]["cm"],
@@ -532,11 +541,12 @@ TOOLS = {
             "by": {"type": "string", "enum": list(optimise.BY), "description": "what to look for moves in; family = product category"},
             "levers": {"type": "array", "items": {"type": "string", "enum": list(optimise.LEVERS)}, "description": "which levers may move"},
             "ranges": {"type": "object", "description": "optional {lever: [low, high]} for how far each may move; defaults price +-3, promo +-3, trade margin +-2, rebate +-2"},
-            "max_volume_fall_pct": {"type": "number", "description": "how far a group's volume may fall under the elasticity model; 0 = not at all"},
+            "volume_response": {"type": "object", "description": "{lever: % volume change for +1 of that lever}, from the person, for every lever in levers. price_change_pct: per +1% of price (e.g. -1.2); promo_add_pp, trade_margin_add_pp, rebate_add_pp: per +1 point. 0 = volume does not move. Never fill this in yourself."},
+            "max_volume_fall_pct": {"type": "number", "description": "how far a group's volume may fall, using the person's volume_response; 0 = not at all"},
             "need_gain_without_volume": {"type": "boolean", "description": "default true: only moves that pay even if volume does not respond"},
             "scope": {"type": "object", "description": "{dimension: [names]} to look only at some rows"},
             "top": {"type": "integer", "description": f"most moves to return, default 5, at most {optimise.MAX_TOP}"},
-            "person_said_you_decide": {"type": "boolean", "description": "true only if the person told you to choose; the defaults are then goal cm, by chain, all four levers, volume may not fall"}}}}}),
+            "person_said_you_decide": {"type": "boolean", "description": "true only if the person told you to choose the goal, what to look in, levers and volume limit (defaults: cm, chain, all four levers, volume may not fall). It never covers volume_response"}}}}}),
     "list_saved_scenarios": (tool_list_saved_scenarios, {
         "name": "list_saved_scenarios",
         "description": "The scenarios this person may see that were saved earlier: id, name, purpose and who saved it.",
@@ -595,8 +605,8 @@ def system_prompt(limited):
         "",
         "Finding opportunities:",
         "- For quick wins, low-hanging fruit, best moves or a better mix, use find_opportunities. Do not try scenarios by hand to look for the best one.",
-        "- It needs the person's goal, what to look in (chain, state, category or SKU), which levers may move and how far, and how far volume may fall. Ask for these first. Do not choose them for the person unless they say you decide.",
-        "- Report each move with its levers, the volume change the model assumed, whether it pays without any volume change, and any lever at the edge of its range (then the range, not the data, set it). Say that the search is stepwise, not exhaustive, and the volume response is an assumption.",
+        "- It needs the person's goal, what to look in (chain, state, category or SKU), which levers may move and how far, how far volume may fall, and how volume responds to each lever that may move (for example 'volume falls 1.2% for each 1% price rise', 'promo +1 point adds 0.8% volume'). Ask for these first. Do not choose them for the person unless they say you decide, and never choose or estimate the volume response yourself, even then; if they do not know it, offer 0 (volume does not move) or ask for their best figure and say whose figure it is.",
+        "- Report each move with its levers, the volume change that comes from the person's own response, whether it pays without any volume change, and any lever at the edge of its range (then the range, not the data, set it). Say that the search is stepwise, not exhaustive, and that volume uses only the response they gave, so the result is only as good as that figure.",
         "- If it finds nothing, say so plainly and offer to allow some volume fall or widen the ranges. Never invent a suggestion the tool did not return.",
         "",
         "Charts:",

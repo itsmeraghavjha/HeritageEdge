@@ -1,8 +1,10 @@
 """Finds the commercial moves that improve contribution the most, within rules the person sets.
 
-It does not add any maths of its own. Every candidate is worked out with `simulate.calc_row`, the volume response is the
-same elasticity assumption as `simulate.suggested_volume_change` (`simulate.volume_multiplier`), and the break-even of each
-move is `simulate.breakeven`. What is new is the search over lever values, group by group.
+It does not add any maths of its own. Every candidate is worked out with `simulate.calc_row` and the break-even of each move is
+`simulate.breakeven`. What is new is the search over lever values, group by group.
+
+Nothing about volume is assumed by the tool. The person gives how much volume moves for each lever that may move (the
+`volume_response`); the tool refuses to run without one for every such lever, and the elasticity file is not used at all.
 
 How it searches (stated so nobody has to guess): rows are grouped by one dimension (chain, state, category or SKU). For each
 group it starts from no change and moves one lever at a time to the value that improves the goal most, repeating until nothing
@@ -10,8 +12,8 @@ improves. That is a stepwise search, not an exhaustive one, so a better combinat
 the groups do not share anything, so the moves add up exactly.
 
 Rules the person must supply (the caller refuses to run without them): the goal, the dimension, the levers that may move, how
-far each may move, and how far a group's volume may fall. A move counts only if, in that group,
-  - the elasticity model says volume falls no more than the person allowed (an assumption, never a forecast), and
+far each may move, how volume responds to each lever, and how far a group's volume may fall. A move counts only if, in that group,
+  - the volume change the person's response gives is no worse than the fall they allowed, and
   - when asked for (default), the change in what each pack earns pays on its own at today's volume (`pays_without_volume`),
     so the gain does not depend on the volume assumption.
 """
@@ -29,7 +31,8 @@ MAX_SWEEPS = 4
 MAX_TOP = 10
 DEFAULT_SECONDS = 20.0
 METHOD = ("Stepwise search per group (one lever at a time, steps of 1, until nothing improves), not an exhaustive search. "
-          "Volume response uses the elasticity assumptions and is not a forecast.")
+          "Volume change is worked out only from the response the person gave, the same for every group, added up lever by lever.")
+MAX_RESPONSE = 20.0           # volume % per +1 of a lever: anything larger is almost certainly a typing slip
 
 
 class OptimiseError(ValueError):
@@ -48,7 +51,7 @@ def _grid(lever, bounds, cur_promo_pp, cur_trade_pp):
     return sorted(values, key=abs)
 
 
-def _check(goal, by, levers, ranges, max_volume_fall_pct, top):
+def _check(goal, by, levers, ranges, volume_response, max_volume_fall_pct, top):
     if goal not in GOALS:
         raise OptimiseError(f"goal must be one of: {', '.join(GOALS)}.")
     if by not in BY:
@@ -65,6 +68,17 @@ def _check(goal, by, levers, ranges, max_volume_fall_pct, top):
         if lo > hi:
             raise OptimiseError(f"The range for {lever} has low above high.")
         bounds[lever] = (lo, hi)
+    response = {}
+    for lever in levers:
+        if not isinstance(volume_response, dict) or volume_response.get(lever) is None:
+            raise OptimiseError(f"volume_response needs a number for {lever}: the % volume change for +1 "
+                                f"({'% of price' if lever == 'price_change_pct' else 'point'}). 0 means volume does not move. Ask the person.")
+        try:
+            response[lever] = float(volume_response[lever])
+        except (TypeError, ValueError):
+            raise OptimiseError(f"volume_response for {lever} must be a number.") from None
+        if abs(response[lever]) > MAX_RESPONSE:
+            raise OptimiseError(f"volume_response for {lever} is outside -{MAX_RESPONSE:g} to {MAX_RESPONSE:g}. Check it with the person.")
     try:
         fall = float(max_volume_fall_pct)
     except (TypeError, ValueError):
@@ -75,13 +89,14 @@ def _check(goal, by, levers, ranges, max_volume_fall_pct, top):
         top = max(1, min(MAX_TOP, int(top)))
     except (TypeError, ValueError):
         raise OptimiseError("top must be a number.") from None
-    return bounds, fall, top
+    return bounds, response, fall, top
 
 
-def optimise(goal, by, levers, ranges=None, max_volume_fall_pct=0.0, need_gain_without_volume=True, scope=None, top=5,
-             allowed=None, max_seconds=DEFAULT_SECONDS):
-    """The best moves per group, ranked. Money is rupees per month, volume is litres plus kg per month (raw, unrounded)."""
-    bounds, fall, top = _check(goal, by, levers, ranges, max_volume_fall_pct, top)
+def optimise(goal, by, levers, volume_response, ranges=None, max_volume_fall_pct=0.0, need_gain_without_volume=True, scope=None,
+             top=5, allowed=None, max_seconds=DEFAULT_SECONDS):
+    """The best moves per group, ranked. Money is rupees per month, volume is litres plus kg per month (raw, unrounded).
+    `volume_response` is {lever: % volume change for +1 of that lever}, given by the person for every lever in `levers`."""
+    bounds, response, fall, top = _check(goal, by, levers, ranges, volume_response, max_volume_fall_pct, top)
     sel = simulate.parse_scope(scope)
     groups = {}
     for i in simulate._visible(allowed):
@@ -114,15 +129,14 @@ def optimise(goal, by, levers, ranges=None, max_volume_fall_pct=0.0, need_gain_w
             if sig in cache:
                 return cache[sig]
             lv = Levers(**state)
-            cm = net = vol = num = 0.0
+            cm = net = vol = 0.0
             for r in rows:
                 m = calc_row(r, lv, True, fixed_volume=True)
                 cm += m["cm"]
                 net += m["net"]
                 vol += m["litres"] + m["kg"]
-                num += r["units"] * simulate.volume_multiplier(r, lv)
             lo, hi = LIMITS["volume_change_pct"]
-            v = min(hi, max(lo, round(100 * (num / units - 1), 1)))        # rounded the way a lever is entered, so the simulator matches
+            v = min(hi, max(lo, round(sum(response[l] * state[l] for l in state), 1)))   # the person's response, rounded as a lever is entered, so the simulator matches
             k = max(0.0, 1 + v / 100)
             out = {"state": dict(state), "volume": v, "cm_fixed": cm, "cm": cm * k, "net": net * k, "vol": vol * k}
             out["cm_pct"] = out["cm"] / out["net"] if out["net"] > 0 else 0.0
@@ -177,6 +191,7 @@ def optimise(goal, by, levers, ranges=None, max_volume_fall_pct=0.0, need_gain_w
             a["volume_change_pct"] = m["volume_change_pct"]
         adjust.setdefault(by, {})[str(m["group_id"])] = a
     return {"goal": goal, "by": by, "levers_allowed": list(levers), "ranges": {l: list(bounds[l]) for l in levers},
+            "volume_response": response,
             "max_volume_fall_pct": fall, "need_gain_without_volume": need_gain_without_volume,
             "groups_considered": len(groups), "groups_with_a_move": len(found), "moves": moves, "adjust": adjust,
             "complete": complete, "seconds": round(time.monotonic() - started, 1), "method": METHOD}

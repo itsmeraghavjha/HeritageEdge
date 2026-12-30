@@ -7,8 +7,11 @@ import pytest
 from engine import data, optimise, simulate as sim
 
 
+RESPONSE = {"price_change_pct": -1.0, "promo_add_pp": 1.0, "trade_margin_add_pp": 0.5, "rebate_add_pp": 0.3}   # what a person might tell it
+
+
 def run(**kw):
-    args = dict(goal="cm", by="chain", levers=list(optimise.LEVERS), max_volume_fall_pct=2)
+    args = dict(goal="cm", by="chain", levers=list(optimise.LEVERS), volume_response=RESPONSE, max_volume_fall_pct=2)
     args.update(kw)
     return optimise.optimise(**args)
 
@@ -96,8 +99,28 @@ def test_the_time_limit_stops_the_search_and_says_so():
     assert out["complete"] is False and out["moves"] == []
 
 
-def test_the_volume_multiplier_refactor_leaves_the_suggestion_unchanged():
-    lv = sim.parse_levers({"price_change_pct": 2, "promo_add_pp": 1, "trade_margin_add_pp": 1})
-    rows = data.ROWS
-    expect = sum(r["units"] * sim.volume_multiplier(r, lv) for r in rows) / sum(r["units"] for r in rows) - 1
-    assert math.isclose(sim.suggested_volume_change(lv, sim.parse_scope({})), expect, rel_tol=1e-12)
+def test_volume_is_only_what_the_persons_response_gives_and_the_elasticity_file_is_not_used(monkeypatch):
+    out = run(max_volume_fall_pct=5)
+    assert out["moves"] and out["volume_response"] == RESPONSE
+    for m in out["moves"]:
+        assert m["volume_change_pct"] == round(sum(RESPONSE[l] * v for l, v in m["levers"].items()), 1)
+    for row in data.ROWS:                                       # change every elasticity: nothing may change
+        monkeypatch.setitem(row, "e", -9.0)
+    again = run(max_volume_fall_pct=5)
+    assert [(m["group_id"], m["levers"], m["score"]) for m in again["moves"]] == [(m["group_id"], m["levers"], m["score"]) for m in out["moves"]]
+
+
+def test_it_will_not_run_without_a_volume_response_for_every_lever_that_may_move():
+    for bad in (None, {}, {"price_change_pct": -1.0}, {**RESPONSE, "promo_add_pp": None}, {**RESPONSE, "promo_add_pp": "lots"}, {**RESPONSE, "price_change_pct": 99}):
+        with pytest.raises(optimise.OptimiseError):
+            run(volume_response=bad)
+    run(levers=["price_change_pct"], volume_response={"price_change_pct": -1.0})          # only the levers that may move need one
+
+
+def test_a_different_response_gives_different_moves_and_none_at_all_means_volume_does_not_move():
+    steep = run(volume_response={**RESPONSE, "price_change_pct": -3.0}, max_volume_fall_pct=2)
+    mild = run(volume_response={**RESPONSE, "price_change_pct": -0.5}, max_volume_fall_pct=2)
+    top = lambda o: max((m["levers"].get("price_change_pct", 0) for m in o["moves"]), default=0)
+    assert top(mild) > top(steep)                               # the milder the volume loss, the more price it can take
+    flat = run(volume_response={l: 0.0 for l in optimise.LEVERS}, max_volume_fall_pct=0)
+    assert flat["moves"] and all(m["volume_change_pct"] == 0 for m in flat["moves"])

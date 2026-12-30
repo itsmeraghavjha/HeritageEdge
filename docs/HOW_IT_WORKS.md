@@ -265,24 +265,28 @@ numbers. The browser draws plain SVG (`static/js/assistant.js`); nothing about a
 
 **Finding opportunities (the optimiser).** `engine/optimise.py` searches for the commercial moves (price, promo, trade margin,
 rebate) that improve a goal the most, and `find_opportunities` hands the result to the assistant. It adds no maths of its own:
-each candidate is worked out with `simulate.calc_row`, the volume response is `simulate.volume_multiplier` (the same elasticity
-assumption as the simulator's "model suggests" hint), and each move's break-even is `simulate.breakeven`. The moves taken together
+each candidate is worked out with `simulate.calc_row` and each move's break-even is `simulate.breakeven`. The moves taken together
 equal `simulate.simulate` for the same per-group adjustments (tested), so a suggestion opens in the simulator with the same numbers.
 
-The person sets the rules and the tool refuses to run without them (unless they said "you decide", which is then reported):
-the goal (maximise contribution in rupees, or contribution percentage without losing rupees), what to look in (chain, state,
-category or SKU), which levers may move and how far (steps of 1; defaults price ±3 %, promo ±3 points, trade margin ±2, rebate ±2,
-always inside `LIMITS`), and how far a group's volume may fall (0 means not at all). A move counts only if the elasticity model
-keeps that group's volume inside the rule, and, by default, only if it pays at today's volume with no extra sales
-(`pays_without_volume`), so the gain does not hang on the volume assumption. A promo or trade-margin cut cannot go below what the
-group has today.
+**It assumes nothing about volume.** The person says how much volume changes for each lever that may move (for example price
+-1.2 means volume falls 1.2 % for each 1 % price rise; promo +0.8 means +0.8 % volume for each extra point of promo). The tool
+refuses to run until it has one for every such lever, even when the person told the assistant to "decide" the rest. The same response
+is applied to every group and added up lever by lever, and the elasticity file (`config/assumptions.csv`) is not used at all.
+So the result is only as good as the figure the person gave, and the answer says whose figure it is. A response of 0 means volume
+does not move, and then the search simply pushes every lever to the end of its range, which is why the response matters.
+
+The rest of the rules also come from the person and the tool refuses to run without them (unless they said "you decide", which is
+then reported): the goal (maximise contribution in rupees, or contribution percentage without losing rupees), what to look in
+(chain, state, category or SKU), which levers may move and how far (steps of 1; defaults price ±3 %, promo ±3 points, trade margin
+±2, rebate ±2, always inside `LIMITS`), and how far a group's volume may fall (0 means not at all). A move counts only if the volume
+change the person's response gives stays inside that rule and, by default, only if it pays at today's volume with no extra sales
+(`pays_without_volume`), so the gain does not hang on the volume figure. A promo or trade-margin cut cannot go below what the group
+has today.
 
 **What it does not do.** It is a stepwise search per group (one lever at a time until nothing improves), not an exhaustive one, so
 a better combination can exist. Each group is judged alone, so the moves add up exactly; plant capacity, shelf space, what a chain
-will accept and competitors are not known to it. The volume response is the elasticity assumption, not a forecast, so a result is
-only as good as `config/assumptions.csv`. Moves that sit at the edge of an allowed range are flagged: there the range, not the data,
-set the answer. On the sample data, with volume not allowed to fall at all, it finds nothing; allowing a small fall mostly pushes
-price to the top of its range. A time limit (20 seconds) stops the search and says it did.
+will accept and competitors are not known to it. Moves that sit at the edge of an allowed range are flagged: there the range, not
+the data, set the answer. A time limit (20 seconds) stops the search and says it did.
 
 **Who may see what.** Every tool runs on the signed-in person's allowed rows. Names it can look up are only those in those rows, so a
 KAM cannot learn a chain outside their accounts, and for a KAM everything below contribution is left out (and stripped again with
