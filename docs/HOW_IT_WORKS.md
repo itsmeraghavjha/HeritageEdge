@@ -243,11 +243,25 @@ Click a column heading to sort by it: biggest first, again for smallest first, a
 The Assistant screen is a chat that answers questions about the P&L and proposes scenarios. It is off until `BEDROCK_MODEL_ID` is
 set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go to Bedrock.
 
-**The model does not do the maths and never sees the dataset.** It is given five tools that call the engine: `list_options`
+**The model does not do the maths and never sees the dataset.** It is given six tools that call the engine: `list_options`
 (names of chains, states, categories and so on), `get_pnl` (baseline P&L by up to three dimensions, sorted and cut to the top
 groups), `run_scenario` (levers, scope and per-chain/category/SKU/state adjustments through `simulate.simulate`: baseline against
-scenario, contribution bridge, break-even), `list_saved_scenarios` and `explain_saved_scenario` (`scenarios.summary`). Results are
+scenario, contribution bridge, break-even), `make_chart` (see below), `list_saved_scenarios` and `explain_saved_scenario` (`scenarios.summary`). Results are
 aggregated groups in rupees lakh, litres per day and percentages, so every figure in an answer comes from the same code as the screens.
+
+**It asks first and does not guess.** The instructions (`system_prompt`) tell the model to be sure what is being asked before it
+answers: for an open question (best, quick wins, improve, weak, suggest, why) or one that leaves out the measure, scope, levers,
+volume assumption or limits, it asks up to three short questions and waits, and says out loud any choice it makes for the person.
+It must state only figures a tool returned, say what each figure is (baseline or scenario, which rows, units, the volume assumed),
+say when the figures cannot show something (competitors, the market, forecasts) instead of filling the gap, and not speculate about
+causes. This is an instruction to the model, so how well it holds is a matter for testing with the real model (see `docs/BEDROCK_SETUP.md`).
+
+**Charts.** `make_chart` draws in the browser from engine figures; the model picks the kind and what to plot and never supplies
+numbers. Kinds: `bars` (one measure by one dimension, baseline), `compare` (baseline against a scenario by group, through
+`simulate.pnl`) and `bridge` (contribution steps through `simulate.simulate`, drawn as the change each step makes). Measures a KAM may
+not see are refused, names resolve only among visible rows, at most three charts and 20 bars per answer, and a chart says its basis
+(baseline or the scenario and its assumed volume), its unit and any cut or clamp. "Show the figures" under each chart lists the exact
+numbers. The browser draws plain SVG (`static/js/assistant.js`); nothing about a chart is stored.
 
 **Who may see what.** Every tool runs on the signed-in person's allowed rows. Names it can look up are only those in those rows, so a
 KAM cannot learn a chain outside their accounts, and for a KAM everything below contribution is left out (and stripped again with

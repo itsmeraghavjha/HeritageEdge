@@ -78,7 +78,7 @@ def test_a_question_runs_the_tool_the_model_asks_for_and_returns_its_answer(worl
     assert tool["total"]["net"] == round(base["total"]["base"]["net"] / 1e5, 2)       # the figures are the engine's
     assert len(tool["groups"]) == 3 and tool["groups_total"] == len(base["tree"])
     assert fake.calls[0]["messages"][0]["content"][0]["text"] == "Which chains are weakest?"
-    assert fake.calls[0]["toolConfig"]["tools"] and "Rules:" in fake.calls[0]["system"][0]["text"]
+    assert fake.calls[0]["toolConfig"]["tools"] and "Understand first" in fake.calls[0]["system"][0]["text"]
 
 
 def test_the_guardrail_is_attached_when_one_is_set(world, on, monkeypatch):
@@ -227,3 +227,76 @@ def test_history_from_the_browser_is_reduced_to_plain_alternating_turns(world):
                                     {"role": "user", "text": "q1"}, {"role": "user", "text": "q1 again"},
                                     {"role": "assistant", "text": "a1"}, {"role": "user", "text": 5}, "junk"])
     assert [(m["role"], m["content"][0]["text"]) for m in got] == [("user", "q1 again"), ("assistant", "a1")]
+
+
+# ---------- asking first, never guessing, charts ----------
+def test_the_instructions_tell_the_model_to_ask_first_and_never_guess(world, on):
+    fake = Fake(says("What do you mean by best?"))
+    bedrock.set_client(fake)
+    client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "find quick wins"})
+    system = fake.calls[0]["system"][0]["text"]
+    assert "Understand first" in system and "do NOT run tools" in system and "Ask at most three short questions" in system
+    assert "Never guess" in system and "cannot show that" in system and "Never supply chart numbers" in system
+    assert "make_chart" in [t["toolSpec"]["name"] for t in fake.calls[0]["toolConfig"]["tools"]]
+
+
+def test_a_bar_chart_holds_the_engines_figures_and_the_model_only_chooses_what_to_draw(world):
+    ctx = ctx_for("ceo@example.com")
+    out = json.loads(assistant.run_tool(ctx, "make_chart", {"kind": "bars", "group_by": "state", "measure": "cm", "top": 3})[0])
+    tree = simulate.pnl(None, None, ["state"], None, None)["tree"]
+    best = sorted(((n["label"], round(n["base"]["cm"] / 1e5, 2)) for n in tree), key=lambda t: -t[1])[:3]
+    chart = ctx.charts[0]
+    assert [(p["label"], p["value"]) for p in chart["series"][0]["points"]] == best
+    assert out["chart_shown_to_the_person"] and out["figures"] == chart["series"]       # the model is told exactly what was drawn
+    assert chart["basis"] == "Baseline (no scenario)" and chart["unit"] == "Rs lakh"
+    assert any("top 3 of" in n for n in chart["notes"])                                  # cut lists say so
+
+
+def test_a_compare_and_a_bridge_chart_match_the_simulator_and_save_nothing(world):
+    ctx = ctx_for("ceo@example.com")
+    levers = {"promo_add_pp": 99, "volume_change_pct": 2}
+    json.loads(assistant.run_tool(ctx, "make_chart", {"kind": "compare", "group_by": "chain", "levers": levers})[0])
+    json.loads(assistant.run_tool(ctx, "make_chart", {"kind": "bridge", "levers": levers})[0])
+    cmp_chart, bridge = ctx.charts
+    raw = {"promo_add_pp": 20.0, "volume_change_pct": 2.0}
+    tree = simulate.pnl(raw, None, ["chain"], None, None)["tree"]
+    by = {n["label"]: n for n in tree}
+    for base_p, sim_p in zip(*[s["points"] for s in cmp_chart["series"]]):
+        assert base_p["value"] == round(by[base_p["label"]]["base"]["cm"] / 1e5, 2)
+        assert sim_p["value"] == round(by[base_p["label"]]["sim"]["cm"] / 1e5, 2)
+    assert "volume +2% (assumed)" in cmp_chart["basis"] and any("allowed range" in n for n in cmp_chart["notes"])
+    exp = simulate.simulate(raw, None, None)["bridge"]
+    assert [(s["label"], s["value"]) for s in bridge["steps"]] == [(s["label"], round(s["value"] / 1e5, 2)) for s in exp]
+    assert ctx.proposals == [] and scenarios.listing(users.get_by_email("ceo@example.com")) == []
+
+
+def test_charts_obey_the_same_limits_as_the_other_tools(world):
+    kam, lead = ctx_for("asha@example.com"), ctx_for("ceo@example.com")
+    err = json.loads(assistant.run_tool(kam, "make_chart", {"kind": "bars", "group_by": "state", "measure": "nm"})[0])
+    assert "below contribution" in err["error"] and kam.charts == []
+    assert "error" in json.loads(assistant.run_tool(kam, "make_chart", {"kind": "bars", "group_by": "chain", "measure": "nm_pct"})[0])
+    json.loads(assistant.run_tool(kam, "make_chart", {"kind": "bars", "group_by": "chain"})[0])
+    mine = set(assistant._values(kam, "chain").values())
+    assert {p["label"] for p in kam.charts[0]["series"][0]["points"]} <= mine
+    other = next(iter(set(assistant._values(lead, "chain").values()) - mine))
+    assert "error" in json.loads(assistant.run_tool(kam, "make_chart", {"kind": "bars", "group_by": "state", "filters": {"chain": [other]}})[0])
+    bridge = json.loads(assistant.run_tool(kam, "make_chart", {"kind": "bridge", "levers": {"promo_add_pp": 1}})[0])
+    assert "nm" not in json.dumps(bridge["figures"]).lower()
+
+
+def test_a_bad_chart_request_comes_back_as_an_error_and_charts_are_capped(world):
+    ctx = ctx_for("ceo@example.com")
+    for bad in ({}, {"kind": "pie"}, {"kind": "bars", "group_by": "colour"}, {"kind": "bars", "group_by": "state", "measure": "magic"},
+                {"kind": "bars", "group_by": "state", "top": "many"}, {"kind": "compare", "group_by": "state"}, {"kind": "bridge"}):
+        assert "error" in json.loads(assistant.run_tool(ctx, "make_chart", bad)[0]), bad
+    for _ in range(assistant.MAX_CHARTS):
+        json.loads(assistant.run_tool(ctx, "make_chart", {"kind": "bars", "group_by": "state"})[0])
+    assert "Already drew" in json.loads(assistant.run_tool(ctx, "make_chart", {"kind": "bars", "group_by": "state"})[0])["error"]
+
+
+def test_charts_reach_the_browser_with_the_answer(world, on):
+    fake = Fake(uses("make_chart", {"kind": "bars", "group_by": "state"}), says("Telangana leads."))
+    bedrock.set_client(fake)
+    out = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "chart contribution by state"}).get_json()
+    assert out["reply"] == "Telangana leads." and out["tools"] == ["make_chart"] and out["charts"][0]["title"] == "Contribution by state"
+    assert result_of(fake)["chart_shown_to_the_person"] is True

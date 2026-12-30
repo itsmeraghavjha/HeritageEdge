@@ -1021,4 +1021,15 @@ html.side-collapsed .acct-btn { width: 36px; padding: 0; }
 .chat-aloud { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 14px; }
 .chat-left { margin-left: auto; color: var(--muted); font-size: 13px; }
 .chat-foot { color: var(--muted); font-size: 13px; margin: 0; }
+.chat-wide { width: 100%; max-width: 100%; }
+.chat-chart { margin: 12px 0 0; padding: 10px 12px; background: #fff; border: 1px solid var(--line-soft); border-radius: var(--radius); }
+.chat-chart figcaption { display: flex; flex-direction: column; gap: 2px; margin-bottom: 6px; }
+.chat-chart figcaption span { color: var(--muted); font-size: 12.5px; }
+.chat-chart svg { display: block; width: 100%; height: auto; }
+.chat-chart .chat-lbl { font: 12px var(--font); fill: var(--ink); }
+.chat-chart-sum { margin: 6px 0 0; font-size: 13px; }
+.chat-chart-notes { margin: 6px 0 0; padding-left: 18px; color: var(--muted); font-size: 12.5px; }
+.chat-chart details { margin-top: 8px; font-size: 13px; }
+.chat-chart summary { cursor: pointer; color: var(--pasture); }
+.chat-chart-table { margin-top: 6px; }
 @media (prefers-reduced-motion: reduce) { .chat-wait::after { animation: none; content: "..."; } }
