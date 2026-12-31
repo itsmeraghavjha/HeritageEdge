@@ -10,7 +10,7 @@
 
 {% if not ready %}
 <div class="banner" role="status">
-  <span>The assistant is not switched on yet. The administrator needs to connect it to Amazon Bedrock (see <code>docs/BEDROCK_SETUP.md</code>).</span>
+  <span>The assistant is not switched on yet. The administrator needs to {{ set_up_hint }}.</span>
 </div>
 {% else %}
 <div class="chat" id="chat" data-left="{{ usage.left }}" data-limit="{{ usage.limit }}">
@@ -38,7 +38,7 @@
       <button type="submit" class="btn btn-primary" id="chatSend">Send</button>
     </div>
   </form>
-  <p class="chat-foot">{% if limited %}Your figures stop at contribution. {% endif %}The assistant can be wrong: check a suggested scenario in the simulator before you save or share it. Questions are not stored.</p>
+  <p class="chat-foot">{% if limited %}Your figures stop at contribution. {% endif %}The assistant can be wrong: check a suggested scenario in the simulator before you save or share it. This app does not store questions. They are sent to: {{ provider_label }}.</p>
 </div>
 {% endif %}
 {% endblock %}

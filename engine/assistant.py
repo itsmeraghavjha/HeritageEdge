@@ -16,7 +16,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-from . import bedrock, data, optimise, scenarios, simulate
+from . import data, llm, optimise, scenarios, simulate
 
 MAX_MESSAGE = 1500            # characters in one question
 MAX_HISTORY = 10              # earlier messages sent along for context
@@ -675,8 +675,8 @@ def _text(message):
 
 
 def answer(message, history, user, allowed, limited):
-    """One question. Returns {reply, proposals, tools, blocked}. Raises AssistantError / bedrock.BedrockError with safe text."""
-    if not bedrock.enabled():
+    """One question. Returns {reply, proposals, tools, blocked}. Raises AssistantError / llm.LLMError with safe text."""
+    if not llm.enabled():
         raise AssistantError("The assistant is not switched on.")
     message = (message or "").strip() if isinstance(message, str) else ""
     if not message:
@@ -691,7 +691,7 @@ def answer(message, history, user, allowed, limited):
     blocked, reply = False, ""
     try:
         for _ in range(MAX_ROUNDS + 1):
-            resp = bedrock.converse(messages, system, specs)
+            resp = llm.converse(messages, system, specs)
             usage = resp.get("usage") or {}
             tokens_in, tokens_out = tokens_in + usage.get("inputTokens", 0), tokens_out + usage.get("outputTokens", 0)
             reply_msg = (resp.get("output") or {}).get("message") or {"role": "assistant", "content": []}

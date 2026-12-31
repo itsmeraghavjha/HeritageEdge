@@ -238,10 +238,13 @@ The P&L has a "Columns" menu above the table: tick the columns to see, "Show all
 Click a column heading to sort by it: biggest first, again for smallest first, a third time to return to the original order (the first heading sorts by name, A to Z first). The sort orders the rows within each level, so chains are ordered among themselves and the states inside each chain among themselves; the Total row stays on top. It uses the figure on screen, so in Scenario mode it sorts by the scenario and in Change mode by the change. It affects only the screen (the Excel export keeps its own order) and resets when the page is reloaded.
 
 
-## The assistant (Amazon Bedrock)
+## The assistant (Amazon Bedrock, or Claude or Gemini directly)
 
 The Assistant screen is a chat that answers questions about the P&L and proposes scenarios. It is off until `BEDROCK_MODEL_ID` is
-set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go to Bedrock.
+set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go out. `LLM_PROVIDER` chooses where:
+Bedrock (default), Claude through Anthropic's API, or Gemini through Google's (`engine/llm.py`, `engine/llm_direct.py`, `docs/LLM_PROVIDERS.md`).
+The assistant always speaks the Converse shape; the direct providers are translated to and from it, so nothing else changes. Only Bedrock
+has a guardrail; the page says where questions are sent.
 
 **The model does not do the maths and never sees the dataset.** It is given seven tools that call the engine: `list_options`
 (names of chains, states, categories and so on), `get_pnl` (baseline P&L by up to three dimensions, sorted and cut to the top

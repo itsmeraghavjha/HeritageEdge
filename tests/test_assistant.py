@@ -6,7 +6,7 @@ import sqlite3
 
 import pytest
 
-from engine import access, assistant, bedrock, data, scenarios, simulate, users
+from engine import access, assistant, bedrock, data, llm, scenarios, simulate, users
 from tests.test_kam import client_for, env, world  # noqa: F401  (fixtures)
 
 
@@ -401,3 +401,102 @@ def test_a_missing_or_misspelt_category_in_the_response_comes_back_as_an_error_t
     typo = json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, "volume_response": {"price_change_pct": {cats[0][:-1] + "x": -1.0}}})[0])["error"]
     assert cats[0] in typo                                                              # it suggests the real name
     assert "error" in json.loads(assistant.run_tool(ctx, "find_opportunities", {**base, "volume_response": "-1"})[0])
+
+
+# ---------- Claude or Gemini directly instead of Bedrock ----------
+KEY = "sk-test-SECRET-do-not-leak-123"
+
+
+class Net:
+    """A stand-in for the network: plays back provider-shaped replies and remembers every request."""
+
+    def __init__(self, *replies):
+        self.replies, self.sent = list(replies), []
+
+    def __call__(self, url, headers, body, timeout):
+        self.sent.append(copy.deepcopy({"url": url, "headers": headers, "body": body}))
+        r = self.replies.pop(0)
+        return r if isinstance(r, tuple) else (200, r)
+
+
+@pytest.fixture
+def direct(monkeypatch):
+    for k in ("BEDROCK_MODEL_ID", "BEDROCK_GUARDRAIL_ID", "ASSISTANT_DAILY_LIMIT"):
+        monkeypatch.delenv(k, raising=False)
+    def pick(provider):
+        monkeypatch.setenv("LLM_PROVIDER", provider)
+        monkeypatch.setenv(f"{provider.upper()}_API_KEY", KEY)
+        monkeypatch.setenv(f"{provider.upper()}_MODEL", "test-model-1")
+    yield pick
+    llm.set_transport(None)
+
+
+def test_claude_directly_runs_the_same_tools_and_returns_the_same_kind_of_answer(world, direct):
+    direct("anthropic")
+    net = Net({"content": [{"type": "tool_use", "id": "toolu_1", "name": "run_scenario", "input": {"levers": {"promo_add_pp": -1, "volume_change_pct": -1}}}],
+               "stop_reason": "tool_use", "usage": {"input_tokens": 100, "output_tokens": 20}},
+              {"content": [{"type": "text", "text": "Contribution rises."}], "stop_reason": "end_turn", "usage": {"input_tokens": 150, "output_tokens": 12}})
+    llm.set_transport(net)
+    out = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "cut promo by a point"}).get_json()
+    assert out["reply"] == "Contribution rises." and out["tools"] == ["run_scenario"] and len(out["proposals"]) == 1
+    second = net.sent[1]["body"]["messages"][-1]["content"][0]
+    assert second["type"] == "tool_result" and second["tool_use_id"] == "toolu_1"
+    figures = json.loads(second["content"])                     # the model was given the engine's figures, as ever
+    res = simulate.simulate({"promo_add_pp": -1.0, "volume_change_pct": -1.0}, {}, None)
+    assert figures["change"]["cm"] == round((res["sim"]["cm"] - res["base"]["cm"]) / 1e5, 2)
+    assert net.sent[0]["headers"]["x-api-key"] == KEY and KEY not in json.dumps(out)
+    assert out["usage"]["left"] == 99
+
+
+def test_gemini_directly_gets_its_signature_back_and_the_free_form_arguments_become_objects(world, direct, env):
+    direct("gemini")
+    net = Net({"candidates": [{"content": {"parts": [{"functionCall": {"name": "find_opportunities", "args": {
+                   "goal": "cm", "by": "chain", "levers": ["price_change_pct"], "max_volume_fall_pct": 3,
+                   "volume_response": '{"price_change_pct": -1.0}'}}, "thoughtSignature": "SIG-1"}]}, "finishReason": "STOP"}],
+               "usageMetadata": {"promptTokenCount": 90, "candidatesTokenCount": 10, "thoughtsTokenCount": 40}},
+              {"candidates": [{"content": {"parts": [{"text": "Found some moves."}]}, "finishReason": "STOP"}],
+               "usageMetadata": {"promptTokenCount": 200, "candidatesTokenCount": 8}})
+    llm.set_transport(net)
+    out = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "quick wins by chain, price only, volume may fall 3%"}).get_json()
+    assert out["reply"] == "Found some moves." and out["tools"] == ["find_opportunities"] and len(out["proposals"]) == 1
+    second = net.sent[1]["body"]["contents"]
+    assert second[-2]["parts"][0]["thoughtSignature"] == "SIG-1" and second[-2]["role"] == "model"
+    reply = second[-1]["parts"][0]["functionResponse"]
+    assert reply["name"] == "find_opportunities" and reply["response"]["rules"]["volume_response_given_by_the_person_pct_per_unit"] == {"price_change_pct": -1.0}
+    assert net.sent[0]["headers"] == {"x-goog-api-key": KEY} and KEY not in net.sent[0]["url"] and KEY not in json.dumps(out)
+    assert sqlite3.connect(env / "users.db").execute("SELECT input_tokens, output_tokens FROM assistant_usage").fetchall() == [(290, 58)]   # thinking counts as output
+
+
+def test_a_blocked_answer_from_a_direct_provider_is_shown_as_blocked(world, direct):
+    direct("gemini")
+    llm.set_transport(Net({"candidates": [{"content": {"parts": []}, "finishReason": "SAFETY"}]}))
+    out = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "hello"}).get_json()
+    assert out["blocked"] is True and out["reply"]
+
+
+@pytest.mark.parametrize("provider,status,words", [("anthropic", 401, "key was not accepted"), ("gemini", 429, "busy"), ("gemini", 500, "could not answer")])
+def test_a_provider_failure_gives_the_person_a_safe_message(world, direct, provider, status, words):
+    direct(provider)
+    llm.set_transport(Net((status, {"error": {"message": f"secret {KEY}"}})))
+    r = client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "hello"})
+    assert r.status_code == 502 and words in r.get_json()["error"] and KEY not in r.get_data(as_text=True) and "secret" not in r.get_data(as_text=True)
+
+
+def test_the_page_says_where_questions_go_and_how_to_switch_it_on(world, direct, monkeypatch):
+    c = client_for("ceo@example.com", "Ceo-pass-12345")
+    monkeypatch.setenv("LLM_PROVIDER", "gemini")
+    page = c.get("/assistant").get_data(as_text=True)
+    assert "not switched on" in page and "GEMINI_API_KEY" in page and "GEMINI_MODEL" in page
+    direct("gemini")
+    page = c.get("/assistant").get_data(as_text=True)
+    assert "sent to: Google Gemini API, model test-model-1" in page and KEY not in page and "not switched on" not in page
+    direct("anthropic")
+    assert "sent to: Anthropic API (Claude), model test-model-1" in c.get("/assistant").get_data(as_text=True)
+
+
+def test_questions_and_answers_are_still_not_stored_with_a_direct_provider(world, direct, env):
+    direct("anthropic")
+    llm.set_transport(Net({"content": [{"type": "text", "text": "A distinctive answer ZEBRA."}], "stop_reason": "end_turn"}))
+    client_for("ceo@example.com", "Ceo-pass-12345").post("/api/assistant", json={"message": "A distinctive question QUOKKA?"})
+    dump = "\n".join(sqlite3.connect(env / "users.db").iterdump())
+    assert "QUOKKA" not in dump and "ZEBRA" not in dump

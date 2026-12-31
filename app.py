@@ -8,7 +8,7 @@ from functools import wraps
 from flask import (Flask, g, jsonify, redirect, render_template, request, send_file, session, url_for)
 
 from engine import env  # noqa: F401  (loads .env before anything reads settings)
-from engine import (access, activity, assistant, bedrock, data, datastore, export, mailer, network, prepare, scenario_sheet, scenarios,
+from engine import (access, activity, assistant, data, datastore, export, llm, mailer, network, prepare, scenario_sheet, scenarios,
                     simulate, sql_source, users)
 
 app = Flask(__name__)
@@ -481,7 +481,7 @@ def no_store(response):
 @app.context_processor
 def inject_globals():
     return {"periods": data.periods(), "period_key": data.current().key,
-            "data_status": data.status(), "assistant_on": bedrock.enabled(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
+            "data_status": data.status(), "assistant_on": llm.enabled(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
             "csrf_token": csrf_token, "role_names": users.ROLE_NAMES, "limited": access.limited(g.get("user")),
             "network_svg": lambda: network.svg(network.labels(), url_for("static", filename="img/heritage-logo.png"))}
 
@@ -523,10 +523,11 @@ def scenarios_page():
 
 @app.get("/assistant")
 def assistant_page():
-    """The chat. Off until a Bedrock model is named in the settings; the page then says how to switch it on."""
+    """The chat. Off until the chosen model provider is set up in the settings; the page then says how to switch it on."""
     allowed, limited = visible()
-    return _no_accounts("assistant") or render_template("assistant.html", active="assistant", ready=bedrock.enabled(),
-                                                        usage=assistant.usage_today(g.get("user")), limited=limited)
+    return _no_accounts("assistant") or render_template("assistant.html", active="assistant", ready=llm.enabled(),
+                                                        usage=assistant.usage_today(g.get("user")), limited=limited,
+                                                        provider_label=llm.label(), set_up_hint=llm.not_ready_message())
 
 
 @app.post("/api/assistant")
@@ -539,7 +540,7 @@ def api_assistant():
         out = assistant.answer(body.get("message"), body.get("history"), g.get("user"), allowed, limited)
     except assistant.AssistantError as exc:
         return jsonify(error=str(exc)), 429 if "limit" in str(exc) else 400
-    except bedrock.BedrockError as exc:
+    except llm.LLMError as exc:
         return jsonify(error=str(exc)), 502
     log("assistant", "asked")
     out["usage"] = assistant.usage_today(g.get("user"))

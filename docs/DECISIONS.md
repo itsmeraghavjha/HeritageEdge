@@ -60,3 +60,9 @@ Raghav decided that nothing about volume may be assumed. `engine/optimise.py` th
 the person tells the assistant how much volume changes for each lever that may move, and the tool refuses to run without it.
 The answer says the result is only as good as that figure. Still open: a way to measure real responses from past price and promo
 changes so people have a better figure to give, and whether the response should also differ by chain (it can differ by product category). Plant capacity, shelf space and chain acceptance are not modelled; if they matter they need to become rules.
+
+## Open: direct Claude or Gemini with real data
+
+The assistant can use Claude or Gemini directly (`docs/LLM_PROVIDERS.md`). That sends figures to an outside company with no Bedrock
+guardrail. Until IT and security approve a provider for real data, direct providers are for sample data only. Needs a decision:
+which providers (if any) are approved, whether a paid plan with a no-training term is required, and who holds the key.

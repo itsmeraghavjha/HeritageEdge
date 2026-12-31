@@ -13,11 +13,13 @@ Settings (all optional until the assistant is switched on; BEDROCK_MODEL_ID swit
 """
 import os
 
+from .llm import LLMError
+
 DEFAULT_REGION = "ap-south-1"
 DEFAULT_MAX_TOKENS = 1200
 
 
-class BedrockError(Exception):
+class BedrockError(LLMError):
     """Something went wrong talking to Bedrock; the message is safe to show to a person."""
 
 
