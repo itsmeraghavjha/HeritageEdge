@@ -19,6 +19,16 @@ python app.py                    # http://localhost:5000
 pytest                           # tests
 ```
 
+### See the assistant without any AI account
+
+The assistant chat opens from the sidebar on every screen. To see it working with nothing connected (scripted answers to the example questions, real figures from the sample data, nothing sent anywhere):
+
+```bash
+LLM_PROVIDER=demo python app.py              # Windows PowerShell: $env:LLM_PROVIDER="demo"; python app.py
+```
+
+To use a real model instead, see `docs/LLM_PROVIDERS.md` and `docs/BEDROCK_SETUP.md`.
+
 ## Use your real data
 
 Real data never goes into git. It stays on the computer running the app.

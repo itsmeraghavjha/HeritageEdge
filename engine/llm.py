@@ -3,7 +3,7 @@ Google's. One function, `converse`, takes and returns the Converse shape the ass
 optimiser behave the same whichever model answers.
 
 Settings (the assistant is off until the chosen provider is complete):
-  LLM_PROVIDER          bedrock (default), anthropic or gemini
+  LLM_PROVIDER          bedrock (default), anthropic, gemini, or demo (a scripted stand-in: no model, no key, nothing sent anywhere)
   ANTHROPIC_API_KEY     } for LLM_PROVIDER=anthropic
   ANTHROPIC_MODEL       }
   GEMINI_API_KEY        } for LLM_PROVIDER=gemini
@@ -23,7 +23,7 @@ import urllib.error
 import urllib.request
 
 DEFAULT_MAX_TOKENS = 1200
-PROVIDERS = {"bedrock": "Amazon Bedrock", "anthropic": "Anthropic API (Claude)", "gemini": "Google Gemini API"}
+PROVIDERS = {"bedrock": "Amazon Bedrock", "anthropic": "Anthropic API (Claude)", "gemini": "Google Gemini API", "demo": "Demo mode"}
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 ANTHROPIC_VERSION = "2023-06-01"
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -68,7 +68,7 @@ def enabled():
         return bool(_env("ANTHROPIC_API_KEY") and _env("ANTHROPIC_MODEL"))
     if p == "gemini":
         return bool(_env("GEMINI_API_KEY") and _env("GEMINI_MODEL"))
-    return False
+    return p == "demo"
 
 
 def label():
@@ -77,6 +77,8 @@ def label():
     if p == "bedrock":
         from . import bedrock
         return f"Amazon Bedrock ({bedrock.settings()['region']})"
+    if p == "demo":
+        return "nowhere. Demo mode gives scripted answers, and the figures come from the app's own calculations"
     if p in ("anthropic", "gemini"):
         return f"{PROVIDERS[p]}, model {settings()['model'][p] or 'not set'}"
     return "an unknown provider (check LLM_PROVIDER)"
@@ -90,7 +92,7 @@ def not_ready_message():
     if p in ("anthropic", "gemini"):
         k, m = ("ANTHROPIC_API_KEY", "ANTHROPIC_MODEL") if p == "anthropic" else ("GEMINI_API_KEY", "GEMINI_MODEL")
         return f"set {k} and {m} in .env (see docs/LLM_PROVIDERS.md)"
-    return "set LLM_PROVIDER to bedrock, anthropic or gemini (see docs/LLM_PROVIDERS.md)"
+    return "set LLM_PROVIDER to bedrock, anthropic, gemini or demo (see docs/LLM_PROVIDERS.md)"
 
 
 # ---------------------------------------------------------------- the network call (replaceable in tests)
@@ -130,8 +132,11 @@ def converse(messages, system, tools):
     if p == "bedrock":
         from . import bedrock
         return bedrock.converse(messages, system, tools)
+    if p == "demo":
+        from . import demo_llm
+        return demo_llm.converse(messages, system, tools)
     if p not in PROVIDERS:
-        raise LLMError("LLM_PROVIDER must be bedrock, anthropic or gemini.")
+        raise LLMError("LLM_PROVIDER must be bedrock, anthropic, gemini or demo.")
     if not enabled():
         raise LLMError("The assistant is not switched on.")
     from . import llm_direct

@@ -481,7 +481,8 @@ def no_store(response):
 @app.context_processor
 def inject_globals():
     return {"periods": data.periods(), "period_key": data.current().key,
-            "data_status": data.status(), "assistant_on": llm.enabled(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
+            "data_status": data.status(), "assistant_on": llm.enabled(), "assistant_demo": llm.provider() == "demo",
+            "assistant_usage": lambda: assistant.usage_today(g.get("user")), "provider_label": llm.label(), "auth_enabled": auth_enabled(), "current_user": g.get("user"),
             "csrf_token": csrf_token, "role_names": users.ROLE_NAMES, "limited": access.limited(g.get("user")),
             "network_svg": lambda: network.svg(network.labels(), url_for("static", filename="img/heritage-logo.png"))}
 
@@ -525,9 +526,8 @@ def scenarios_page():
 def assistant_page():
     """The chat. Off until the chosen model provider is set up in the settings; the page then says how to switch it on."""
     allowed, limited = visible()
-    return _no_accounts("assistant") or render_template("assistant.html", active="assistant", ready=llm.enabled(),
-                                                        usage=assistant.usage_today(g.get("user")), limited=limited,
-                                                        provider_label=llm.label(), set_up_hint=llm.not_ready_message())
+    return _no_accounts("assistant") or render_template("assistant.html", active="assistant", ready=llm.enabled(), limited=limited,
+                                                        set_up_hint=llm.not_ready_message())
 
 
 @app.post("/api/assistant")

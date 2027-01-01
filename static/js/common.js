@@ -527,6 +527,11 @@
     leverText, changedLevers, MINUS,
   };
 
+  // Logging out also clears the assistant conversation kept in this tab.
+  document.querySelectorAll('form[action="/logout"]').forEach((f) => f.addEventListener('submit', () => {
+    try { sessionStorage.removeItem('heritageedge:chat:v1'); sessionStorage.removeItem('heritageedge:chat:open'); } catch (e) { /* nothing to clear */ }
+  }));
+
   /* ---------- collapsible sidebar ---------- */
   (function () {
     const btn = document.getElementById('sideToggle');

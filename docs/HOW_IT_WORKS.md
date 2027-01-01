@@ -242,7 +242,8 @@ Click a column heading to sort by it: biggest first, again for smallest first, a
 
 The Assistant screen is a chat that answers questions about the P&L and proposes scenarios. It is off until `BEDROCK_MODEL_ID` is
 set (`docs/BEDROCK_SETUP.md`). The application runs on our own server and only the model calls go out. `LLM_PROVIDER` chooses where:
-Bedrock (default), Claude through Anthropic's API, or Gemini through Google's (`engine/llm.py`, `engine/llm_direct.py`, `docs/LLM_PROVIDERS.md`).
+Bedrock (default), Claude through Anthropic's API, Gemini through Google's (`engine/llm.py`, `engine/llm_direct.py`, `docs/LLM_PROVIDERS.md`), or `demo`, a scripted stand-in for seeing the screen with no model (`engine/demo_llm.py`).
+The chat opens as a side panel from the sidebar on every screen except the Assistant page (`templates/_chat.html`, `static/js/assistant.js`). The conversation is kept in the browser tab's `sessionStorage` only (last ten exchanges, cleared on logout or when the tab closes), so it carries across screens; the server still stores nothing. Opening a suggestion asks first if the levers being worked on are not saved.
 The assistant always speaks the Converse shape; the direct providers are translated to and from it, so nothing else changes. Only Bedrock
 has a guardrail; the page says where questions are sent.
 

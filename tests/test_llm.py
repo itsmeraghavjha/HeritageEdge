@@ -63,7 +63,7 @@ def test_bedrock_is_the_default_and_each_provider_needs_everything_it_uses(monke
     assert llm.enabled()
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     assert not llm.enabled()
-    with pytest.raises(llm.LLMError, match="must be bedrock, anthropic or gemini"):
+    with pytest.raises(llm.LLMError, match="must be bedrock, anthropic, gemini or demo"):
         llm.converse(CHAT, "s", TOOLS)
 
 

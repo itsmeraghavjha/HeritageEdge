@@ -1,9 +1,14 @@
-// The assistant chat. The conversation lives in this tab's memory only (nothing is stored in the browser or on the server).
+// The assistant chat, on its own page and in the side panel. The conversation is kept in this tab's sessionStorage only, so it
+// survives moving between screens and is gone when the tab closes or the person logs out. Nothing is stored on the server.
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
   const log = $('chatLog'), form = $('chatForm'), input = $('chatInput'), send = $('chatSend');
-  const history = [];                      // [{role, text}] sent back with each question so it has context
+  const CHAT_KEY = 'heritageedge:chat:v1', OPEN_KEY = 'heritageedge:chat:open';
+  const KEEP = 20;                         // messages kept: the last ten exchanges
+  const emptyHtml = $('chatEmpty').outerHTML;
+  let history = [];                        // [{role, text}] sent back with each question so it has context
+  let shown = [];                          // [{kind, html, proposals}] what is on screen, to put back after a page change
   let busy = false, left = Number($('chat').dataset.left);
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -21,6 +26,29 @@
     log.appendChild(el);
     log.scrollTop = log.scrollHeight;
     return el;
+  }
+
+  function keep() {
+    shown = shown.slice(-KEEP); history = history.slice(-KEEP);
+    try { sessionStorage.setItem(CHAT_KEY, JSON.stringify({ history, shown })); } catch (e) { /* too big or no storage: it just will not carry over */ }
+  }
+  function restore() {
+    let saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(CHAT_KEY) || 'null'); } catch (e) { saved = null; }
+    if (!saved || !Array.isArray(saved.shown) || !saved.shown.length) return;
+    history = Array.isArray(saved.history) ? saved.history : [];
+    shown = saved.shown;
+    shown.forEach((m) => {
+      const el = add(m.kind, m.html);
+      if (m.wide) el.classList.add('chat-wide');
+      el._proposals = m.proposals || [];
+    });
+  }
+  function reset() {
+    stopSpeaking();
+    history = []; shown = [];
+    try { sessionStorage.removeItem(CHAT_KEY); } catch (e) { /* nothing to clear */ }
+    log.innerHTML = emptyHtml;
   }
 
   const rupees = (lakh) => {
@@ -90,7 +118,8 @@
     if (left <= 0) { add('error', 'You have reached today’s limit for the assistant.'); return; }
     stopSpeaking();
     busy = true; send.disabled = true;
-    add('me', esc(text).replace(/\n/g, '<br>'));
+    const mine = esc(text).replace(/\n/g, '<br>');
+    add('me', mine);
     const wait = add('bot', '<span class="chat-wait">Working it out</span>');
     wait.setAttribute('aria-busy', 'true');
     input.value = '';
@@ -100,12 +129,15 @@
       const out = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(out.error || 'The assistant could not answer just now.');
       history.push({ role: 'user', text }, { role: 'assistant', text: out.reply });
+      shown.push({ kind: 'me', html: mine });
       wait.removeAttribute('aria-busy');
       const charts = out.charts || [];
       if (charts.length) wait.classList.add('chat-wide');
       wait.innerHTML = esc(out.reply).replace(/\n/g, '<br>') + charts.map(chartHtml).join('') +
         (out.proposals && out.proposals.length ? `<div class="chat-open-row">${proposalButtons(out.proposals)}</div>` : '');
       wait._proposals = out.proposals || [];
+      shown.push({ kind: 'bot', html: wait.innerHTML, wide: charts.length > 0, proposals: wait._proposals });
+      keep();
       if (out.usage) left = out.usage.left;
       speak(out.reply);
     } catch (e) {
@@ -122,7 +154,13 @@
     const btn = e.target.closest('.chat-open');
     if (!btn) return;
     const p = btn.closest('.chat-msg')._proposals[Number(btn.dataset.i)];
+    // Opening a suggestion replaces the levers being worked on in this tab: ask first if those are not saved as a scenario.
+    const current = HE.fingerprint(HE.loadState());
+    const untouched = HE.fingerprint({ levers: HE.DEFAULTS, scope: HE.emptyScope(), adjust: {} });
+    if (current !== untouched && current !== HE.readSavedMark() &&
+        !window.confirm('This replaces the levers you are working on, which are not saved as a scenario. Open the suggestion anyway?')) return;
     HE.saveState({ levers: p.levers, scope: p.scope, adjust: p.adjust });
+    HE.leaving = true;
     window.location.href = '/';
   });
 
@@ -130,7 +168,36 @@
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); ask(input.value); }
   });
-  document.querySelectorAll('.chat-chips [data-q]').forEach((b) => b.addEventListener('click', () => ask(b.dataset.q)));
+  log.addEventListener('click', (e) => {
+    const chip = e.target.closest('.chat-chips [data-q]');
+    if (chip) ask(chip.dataset.q);
+  });
+  restore();
+
+  // The side panel (every screen except the Assistant page): opened from the sidebar, remembered across screens in this tab.
+  const panel = $('aiPanel'), opener = $('aiOpen');
+  if (panel && opener) {
+    const setOpen = (on, focus) => {
+      panel.hidden = !on;
+      document.body.classList.toggle('ai-open', on);
+      opener.setAttribute('aria-expanded', on ? 'true' : 'false');
+      opener.classList.toggle('is-active', on);
+      try { sessionStorage.setItem(OPEN_KEY, on ? '1' : '0'); } catch (e) { /* not remembered */ }
+      if (on && focus) { log.scrollTop = log.scrollHeight; input.focus(); }
+      if (!on) stopSpeaking();
+    };
+    opener.addEventListener('click', (e) => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;     // a new tab still goes to the full page
+      e.preventDefault();
+      setOpen(panel.hidden, true);
+    });
+    $('aiClose').addEventListener('click', () => { setOpen(false); opener.focus(); });
+    $('aiNew').addEventListener('click', () => { reset(); input.focus(); });
+    panel.addEventListener('keydown', (e) => { if (e.key === 'Escape') { setOpen(false); opener.focus(); } });
+    let wasOpen = false;
+    try { wasOpen = sessionStorage.getItem(OPEN_KEY) === '1'; } catch (e) { wasOpen = false; }
+    if (wasOpen) setOpen(true, false);
+  }
 
   // Voice, using the browser's own speech tools (nothing extra to install; best in Chrome and Edge).
   const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;

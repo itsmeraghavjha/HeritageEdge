@@ -1,0 +1,32 @@
+{# The chat itself: used by the full Assistant page and by the side panel. Only one is on a page at a time (the panel is left out on the Assistant page), so the ids are unique. #}
+{% set usage = assistant_usage() %}
+<div class="chat" id="chat" data-left="{{ usage.left }}" data-limit="{{ usage.limit }}">
+  {% if assistant_demo %}
+  <p class="chat-demo" role="note"><strong>Demo mode.</strong> The answers are scripted and only the example questions work. The figures are real, from this app's own calculations on the data you see.</p>
+  {% endif %}
+  <div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Conversation">
+    <div class="chat-empty" id="chatEmpty">
+      <p>Try one of these, or ask your own.</p>
+      <div class="chat-chips">
+        <button type="button" class="chip" data-q="Which chains have the lowest contribution percentage, and what is driving it?">Weakest chains by contribution</button>
+        <button type="button" class="chip" data-q="Compare the states on net revenue and contribution.">Compare states</button>
+        <button type="button" class="chip" data-q="Which product categories earn the best margin?">Best-margin categories</button>
+        <button type="button" class="chip" data-q="What happens to contribution if we cut promo by one point on the weakest chain?">Try a promo cut</button>
+        <button type="button" class="chip" data-q="Show me contribution by state as a chart.">Chart by state</button>
+        <button type="button" class="chip" data-q="Find me some quick wins.">Find quick wins</button>
+      </div>
+    </div>
+  </div>
+
+  <form class="chat-form" id="chatForm" autocomplete="off">
+    <label class="sr-only" for="chatInput">Your question</label>
+    <textarea id="chatInput" class="text" rows="2" maxlength="1500" placeholder="Ask a question. Enter sends, Shift+Enter adds a line."></textarea>
+    <div class="chat-tools">
+      <button type="button" class="btn btn-small" id="chatMic" hidden aria-pressed="false">Speak</button>
+      <label class="chat-aloud" id="chatAloudWrap" hidden><input type="checkbox" id="chatAloud"> Read answers aloud</label>
+      <span class="chat-left" id="chatLeft"></span>
+      <button type="submit" class="btn btn-primary" id="chatSend">Send</button>
+    </div>
+  </form>
+  <p class="chat-foot">{% if limited %}Your figures stop at contribution. {% endif %}The assistant can be wrong: check a suggested scenario in the simulator before you save or share it. This app does not store questions. They are sent to: {{ provider_label }}.</p>
+</div>
